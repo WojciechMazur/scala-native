@@ -1,6 +1,5 @@
 name: Repro 5465 zig cc
-# Throw-away reproducer for #5465: linking with a `zig cc` based clang
-# (as in avdv/scalals Nix setup) fails with undefined __gcc_personality_v0
+# Throw-away: runs only the nightly zig cell of run-tests-linux.yml llvm-versions
 on:
   pull_request:
     branches: ["ci-base/repro-5465*"]
@@ -10,49 +9,21 @@ permissions:
   contents: read
 
 jobs:
-  published:
-    name: Published plugin ${{ matrix.version }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        version: ["0.5.12", "0.5.13"]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
-      - name: Install zig 0.15 from nixpkgs (same as reporter)
-        run: |
-          out=$(nix build --no-link --print-out-paths 'github:NixOS/nixpkgs/nixos-26.05#zig_0_15')
-          echo "$out/bin" >> "$GITHUB_PATH"
-      - uses: coursier/setup-action@v3
-        with:
-          jvm: "25"
-          apps: sbt
-      - name: Link and run with zig cc
-        env:
-          SCALANATIVE_REQUIRE_ZIG: "1"
-        run: |
-          zig version
-          cp -r scripted-tests/platform-specific/zig-cc "$RUNNER_TEMP/app"
-          cd "$RUNNER_TEMP/app"
-          echo "sbt.version=1.11.7" > project/build.properties
-          sbt -Dplugin.version=${{ matrix.version }} -Dscala.version=3.3.6 run
-
-  snapshot:
-    name: Current branch (scripted)
+  zig:
+    name: zig 0.17.1
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
-      - name: Install zig 0.15 from nixpkgs (same as reporter)
-        run: |
-          out=$(nix build --no-link --print-out-paths 'github:NixOS/nixpkgs/nixos-26.05#zig_0_15')
-          echo "$out/bin" >> "$GITHUB_PATH"
       - uses: ./.github/actions/linux-setup-env
         with:
           scala-version: "3"
-      - name: Scripted zig-cc
+          zig-version: "0.17.1"
+      - uses: ./.github/actions/restore-build-outputs
+        with:
+          scala-version: "3"
+      - name: Run tests
         timeout-minutes: 60
         env:
-          SCALANATIVE_REQUIRE_ZIG: "1"
-        run: sbt "test-scripted 3 platform-specific/zig-cc"
+          SCALANATIVE_MODE: release-fast
+          SCALANATIVE_LTO: thin
+        run: sbt "test-runtime-native 3"

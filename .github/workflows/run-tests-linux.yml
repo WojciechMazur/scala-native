@@ -116,7 +116,7 @@ jobs:
         run: sbt "test-runtime-native ${{ matrix.scala }}"
 
   llvm-versions:
-    name: LLVM ${{ matrix.llvm }}
+    name: ${{ matrix.zig && format('zig {0}', matrix.zig) || format('LLVM {0}', matrix.llvm) }}
     if: inputs.extended
     runs-on: ubuntu-24.04
     strategy:
@@ -124,12 +124,17 @@ jobs:
       matrix:
         # apt.llvm.org/llvm.sh accepts LLVM release numbers, not the "latest" alias.
         llvm: [17, 18, 19, 20, 21, 22] # Last 3 stable versions + available future versions
+        include:
+          # `zig cc` as clang, latest stable zig (#5465). Empty llvm makes it
+          # a separate cell instead of adding zig to every LLVM one.
+          - { llvm: "", zig: "0.17.1" }
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/linux-setup-env
         with:
           scala-version: "3"
           llvm-version: ${{ matrix.llvm }}
+          zig-version: ${{ matrix.zig }}
       - uses: ./.github/actions/restore-build-outputs
         with:
           scala-version: "3"

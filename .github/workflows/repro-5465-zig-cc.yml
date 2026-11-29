@@ -1,5 +1,5 @@
 name: Repro 5465 zig cc
-# Throw-away: runs only the nightly zig cell of run-tests-linux.yml llvm-versions
+# Throw-away: runs only the nightly zig job of run-tests-linux.yml
 on:
   pull_request:
     branches: ["ci-base/repro-5465*"]
@@ -10,20 +10,31 @@ permissions:
 
 jobs:
   zig:
-    name: zig 0.17.1
+    name: zig ${{ matrix.zig }}
     runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        zig: ["0.17.1"] # latest stable
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/linux-setup-env
         with:
           scala-version: "3"
-          zig-version: "0.17.1"
       - uses: ./.github/actions/restore-build-outputs
         with:
           scala-version: "3"
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ matrix.zig }}
+      # clang/clang++ wrappers calling zig, found first by Discover
+      - name: Use zig toolchain
+        run: |
+          ZIG_TOOLCHAIN="$GITHUB_WORKSPACE/scripts/ci/zig"
+          echo "LLVM_BIN=$ZIG_TOOLCHAIN" >> "$GITHUB_ENV"
+          echo "$ZIG_TOOLCHAIN" >> "$GITHUB_PATH"
+          "$ZIG_TOOLCHAIN/clang" --version
       - name: Run tests
         timeout-minutes: 60
         env:
           SCALANATIVE_MODE: release-fast
-          SCALANATIVE_LTO: thin
         run: sbt "test-runtime-native 3"

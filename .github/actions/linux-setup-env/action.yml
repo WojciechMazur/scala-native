@@ -13,9 +13,6 @@ inputs:
   native-toolchain:
     description: "Install LLVM and native libraries, not needed only to compile or publish"
     default: "true"
-  zig-version:
-    description: "Compile and link with `zig cc`/`zig c++` of this zig version instead of clang"
-    default: ""
 runs:
   using: "composite"
   steps:
@@ -76,21 +73,6 @@ runs:
         else
           echo "::warning::No directory $LLVM_TOOLCHAIN; set LLVM_BIN on the step if needed."
         fi
-
-    - uses: mlugg/setup-zig@v2
-      if: ${{ inputs.native-toolchain == 'true' && inputs.zig-version != '' }}
-      with:
-        version: ${{ inputs.zig-version }}
-
-    # clang/clang++ wrappers calling zig, found first by Discover
-    - name: Expose zig toolchain
-      if: ${{ inputs.native-toolchain == 'true' && inputs.zig-version != '' }}
-      shell: bash
-      run: |
-        ZIG_TOOLCHAIN="$GITHUB_WORKSPACE/scripts/ci/zig"
-        echo "LLVM_BIN=$ZIG_TOOLCHAIN" >> "$GITHUB_ENV"
-        echo "$ZIG_TOOLCHAIN" >> "$GITHUB_PATH"
-        echo "Using toolchain: zig $(zig version), $("$ZIG_TOOLCHAIN/clang" --version | head -1)"
 
     # systemd-coredump handles dumps of aborting tests slowly enough to hit their timeouts
     - name: Disable core dumps

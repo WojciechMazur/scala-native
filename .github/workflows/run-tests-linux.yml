@@ -116,7 +116,7 @@ jobs:
         run: sbt "test-runtime-native ${{ matrix.scala }}"
 
   llvm-versions:
-    name: ${{ matrix.zig && format('zig {0}', matrix.zig) || format('LLVM {0}', matrix.llvm) }}
+    name: LLVM ${{ matrix.llvm }}
     if: inputs.extended
     runs-on: ubuntu-24.04
     strategy:
@@ -124,17 +124,12 @@ jobs:
       matrix:
         # apt.llvm.org/llvm.sh accepts LLVM release numbers, not the "latest" alias.
         llvm: [17, 18, 19, 20, 21, 22] # Last 3 stable versions + available future versions
-        include:
-          # `zig cc` as clang, latest stable zig (#5465). Empty llvm makes it
-          # a separate cell instead of adding zig to every LLVM one.
-          - { llvm: "", zig: "0.17.1" }
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/linux-setup-env
         with:
           scala-version: "3"
           llvm-version: ${{ matrix.llvm }}
-          zig-version: ${{ matrix.zig }}
       - uses: ./.github/actions/restore-build-outputs
         with:
           scala-version: "3"
@@ -143,4 +138,36 @@ jobs:
         env:
           SCALANATIVE_MODE: release-fast
           SCALANATIVE_LTO: thin
+        run: sbt "test-runtime-native 3"
+
+  # `zig cc` as the C/C++ compiler driver (#5465), best effort
+  zig:
+    name: zig ${{ matrix.zig }}
+    if: inputs.extended
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        zig: ["0.17.1"] # latest stable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+      - uses: ./.github/actions/restore-build-outputs
+        with:
+          scala-version: "3"
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ matrix.zig }}
+      # clang/clang++ wrappers calling zig, found first by Discover
+      - name: Use zig toolchain
+        run: |
+          ZIG_TOOLCHAIN="$GITHUB_WORKSPACE/scripts/ci/zig"
+          echo "LLVM_BIN=$ZIG_TOOLCHAIN" >> "$GITHUB_ENV"
+          echo "$ZIG_TOOLCHAIN" >> "$GITHUB_PATH"
+          "$ZIG_TOOLCHAIN/clang" --version
+      - name: Run tests
+        timeout-minutes: 60
+        env:
+          SCALANATIVE_MODE: release-fast
         run: sbt "test-runtime-native 3"

@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# clang++ replacement backed by `zig c++`, as used by avdv/scalals (#5465)
+declare -a args=()
+declare -a tmpfiles=()
+trap '[[ "${#tmpfiles[@]}" -gt 0 ]] && rm "${tmpfiles[@]}"' EXIT
+for arg; do
+  case "$arg" in
+    @*)
+      resp=$(mktemp)
+      tmpfiles+=("$resp")
+      sed -e 's,-unknown-,-,' -e 's,-apple-darwin-none,-macos-none,' "${arg:1}" >>"$resp"
+      args+=("@$resp")
+      ;;
+    *)
+      arg="${arg/-unknown-/-}"
+      arg="${arg/-apple-darwin-none/-macos-none}"
+      args+=("$arg")
+      ;;
+  esac
+done
+zig c++ "${args[@]}"

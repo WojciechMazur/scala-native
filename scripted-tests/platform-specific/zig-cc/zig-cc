@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# clang replacement backed by `zig cc`, as used by avdv/scalals (#5465)
+declare -a args
+for arg; do
+  arg="${arg/-unknown-/-}"
+  arg="${arg/-apple-darwin-none/-macos-none}"
+  args+=("$arg")
+done
+exec zig cc "${args[@]}"

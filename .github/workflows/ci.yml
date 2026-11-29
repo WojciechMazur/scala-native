@@ -4,6 +4,7 @@ name: CI
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    branches-ignore: ["ci-base/repro-5465*"]
   push:
     tags: ["v0.5.*"]
   schedule:

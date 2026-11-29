@@ -1,0 +1,42 @@
+name: Repro 5465 zig cc
+# Throw-away: runs only the nightly zig job of run-tests-linux.yml
+on:
+  pull_request:
+    branches: ["ci-base/repro-5465*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  zig:
+    name: zig ${{ matrix.zig }}
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        zig: ["0.17.1"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+      - uses: ./.github/actions/restore-build-outputs
+        with:
+          scala-version: "3"
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ matrix.zig }}
+      # Discover looks for clang and clang++ in LLVM_BIN, zig has only `zig cc`
+      - name: Use zig as clang
+        run: |
+          bin="$RUNNER_TEMP/zig-clang"
+          mkdir -p "$bin"
+          printf '#!/bin/sh\nexec zig cc "$@"\n' > "$bin/clang"
+          printf '#!/bin/sh\nexec zig c++ "$@"\n' > "$bin/clang++"
+          chmod +x "$bin/clang" "$bin/clang++"
+          echo "LLVM_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Run tests
+        timeout-minutes: 60
+        env:
+          SCALANATIVE_MODE: release-fast
+        run: sbt "test-runtime-native 3"

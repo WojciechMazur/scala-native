@@ -140,14 +140,13 @@ jobs:
           SCALANATIVE_LTO: thin
         run: sbt "test-runtime-native 3"
 
-  # `zig cc` as the C/C++ compiler driver (#5465), best effort
   zig:
     name: zig ${{ matrix.zig }}
     if: inputs.extended
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        zig: ["0.17.1"] # latest stable
+        zig: ["0.17.1"]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/linux-setup-env
@@ -159,13 +158,15 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ matrix.zig }}
-      # clang/clang++ wrappers calling zig, found first by Discover
-      - name: Use zig toolchain
+      # Discover looks for clang and clang++ in LLVM_BIN, zig has only `zig cc`
+      - name: Use zig as clang
         run: |
-          ZIG_TOOLCHAIN="$GITHUB_WORKSPACE/scripts/ci/zig"
-          echo "LLVM_BIN=$ZIG_TOOLCHAIN" >> "$GITHUB_ENV"
-          echo "$ZIG_TOOLCHAIN" >> "$GITHUB_PATH"
-          "$ZIG_TOOLCHAIN/clang" --version
+          bin="$RUNNER_TEMP/zig-clang"
+          mkdir -p "$bin"
+          printf '#!/bin/sh\nexec zig cc "$@"\n' > "$bin/clang"
+          printf '#!/bin/sh\nexec zig c++ "$@"\n' > "$bin/clang++"
+          chmod +x "$bin/clang" "$bin/clang++"
+          echo "LLVM_BIN=$bin" >> "$GITHUB_ENV"
       - name: Run tests
         timeout-minutes: 60
         env:

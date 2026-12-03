@@ -12,7 +12,8 @@ import scala.scalanative.junit.utils.AssumesHelper
 object VirtualThreadParkTest {
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
-    startVirtualHeartbeat()
+    // Disabled: its periodic submissions may wake a stalled scheduler.
+    // startVirtualHeartbeat()
   }
 
   // DIAGNOSTIC (flaky repro): a virtual thread heartbeat; gaps here but not in

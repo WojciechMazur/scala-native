@@ -55,10 +55,13 @@ jobs:
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/diag"
           fails=0
-          for i in 1 2 3 4; do
-            export GC_LOG_FILE="$RUNNER_TEMP/diag/gc-$i.log"
+          # The sbt server started by the first round keeps this environment.
+          export GC_LOG_FILE="$RUNNER_TEMP/diag/gc-1.log"
+          # sbt 2 `test` is incremental and skips unchanged tests on later
+          # rounds; testFull runs every round.
+          for i in 1 2 3 4 5 6 7 8 9 10; do
             echo "::group::round $i"
-            if ! sbt "test-runtime-native 3" 2>&1 | tee "$RUNNER_TEMP/diag/round-$i.log"; then
+            if ! sbt "tests3/testFull" 2>&1 | tee "$RUNNER_TEMP/diag/round-$i.log"; then
               fails=$((fails + 1))
             fi
             echo "::endgroup::"
@@ -71,7 +74,7 @@ jobs:
           cd "$RUNNER_TEMP/diag"
           {
             echo '```'
-            grep -haE 'VTPARK-TRACE|HEARTBEAT|\[error\] Test .* failed|Failed tests:' round-*.log | sed 's/\x1b\[[0-9;]*[mJ]//g' | cut -c1-2000 || true
+            cat round-*.log | sed 's/\x1b\[[0-9;]*[mJ]//g' | grep -aE 'VTPARK-TRACE|HEARTBEAT|\[error\] Test .* failed|Failed tests:' | cut -c1-2000 || true
             echo '--- GC collections over 100ms'
             grep -haE 'finished in [0-9]+ms' gc-*.log | awk '{for(i=1;i<=NF;i++) if($i=="in") {v=$(i+1); sub("ms","",v); if (v+0 > 100) print FILENAME": "$0}}' | head -50 || true
             echo '```'

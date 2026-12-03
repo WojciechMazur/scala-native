@@ -43,6 +43,27 @@ object TestMain {
         SignalConfig.setDefaultHandlers()
     }
 
+    // DIAGNOSTIC (flaky repro): report process-wide scheduling pauses.
+    if (LinktimeInfo.isMultithreadingEnabled) {
+      def heartbeat(kind: String): Runnable = () => {
+        var last = System.nanoTime()
+        while (true) {
+          Thread.sleep(20)
+          val now = System.nanoTime()
+          val gapMs = (now - last) / 1000000
+          if (gapMs > 300)
+            System.err.println(
+              s"[HEARTBEAT-$kind] gap=${gapMs}ms ending wall=${System.currentTimeMillis()}"
+            )
+          last = now
+        }
+      }
+      val hb = new Thread(heartbeat("platform"))
+      hb.setDaemon(true)
+      hb.setName("diag-heartbeat")
+      hb.start()
+    }
+
     val serverPort = args(0).toInt
     val clientSocket = new Socket("127.0.0.1", serverPort)
     val nativeRPC = new NativeRPC(clientSocket)(ExecutionContext.global)

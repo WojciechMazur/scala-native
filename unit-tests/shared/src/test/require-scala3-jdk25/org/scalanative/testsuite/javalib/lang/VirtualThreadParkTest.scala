@@ -10,8 +10,30 @@ import org.junit._
 import scala.scalanative.junit.utils.AssumesHelper
 
 object VirtualThreadParkTest {
-  @BeforeClass def checkRuntime(): Unit =
+  @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
+    startVirtualHeartbeat()
+  }
+
+  // DIAGNOSTIC (flaky repro): a virtual thread heartbeat; gaps here but not in
+  // the platform heartbeat (TestMain) point at the virtual thread scheduler.
+  @volatile private var heartbeatStarted = false
+  private def startVirtualHeartbeat(): Unit = if (!heartbeatStarted) {
+    heartbeatStarted = true
+    Thread.ofVirtual().name("diag-heartbeat-vt").start { () =>
+      var last = System.nanoTime()
+      while (true) {
+        Thread.sleep(20)
+        val now = System.nanoTime()
+        val gapMs = (now - last) / 1000000
+        if (gapMs > 300)
+          System.err.println(
+            s"[HEARTBEAT-virtual] gap=${gapMs}ms ending wall=${System.currentTimeMillis()}"
+          )
+        last = now
+      }
+    }
+  }
 }
 
 class VirtualThreadParkTest {
@@ -275,11 +297,34 @@ class VirtualThreadParkTest {
       allParked.await(Timeout, TimeUnit.MILLISECONDS)
     )
     Thread.sleep(100)
+    // DIAGNOSTIC (flaky repro): keep waiting past the 5s budget and record
+    // progress every 100ms to tell starvation from a stall.
+    val t0 = System.nanoTime()
     for (t <- threads) LockSupport.unpark(t)
-    assertTrue(
-      "all threads should resume after unpark",
-      allDone.await(Timeout, TimeUnit.MILLISECONDS)
-    )
+    val t1 = System.nanoTime()
+    val trace = new StringBuilder
+    var ok = false
+    var okInBudget = false
+    var ticks = 0
+    while (!ok && ticks < 300) {
+      ok = allDone.await(100, TimeUnit.MILLISECONDS)
+      ticks += 1
+      if (ok && (System.nanoTime() - t1) / 1000000 <= Timeout) okInBudget = true
+      trace.append(' ').append(allDone.getCount)
+    }
+    val resumeMs = (System.nanoTime() - t1) / 1000000
+    if (resumeMs > 300 || !okInBudget) {
+      val states = threads
+        .filter(_.isAlive)
+        .groupBy(_.getState)
+        .map { case (st, ts) => s"$st=${ts.length}" }
+        .mkString(",")
+      System.err.println(
+        s"[VTPARK-TRACE] wall=${System.currentTimeMillis()} unparkLoop=${(t1 - t0) / 1000000}ms " +
+          s"resume=${resumeMs}ms done=$ok inBudget=$okInBudget alive=[$states] counts/100ms:$trace"
+      )
+    }
+    assertTrue("all threads should resume after unpark", okInBudget)
     for (t <- threads) t.join(Timeout)
   }
 }

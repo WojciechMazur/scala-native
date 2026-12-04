@@ -185,7 +185,13 @@ void scalanative_set_os_props(void (*add_prop)(const char *, const char *)) {
         }
 #endif
 // On all platforms except MacOSX replace x86_64 with amd64
-#ifndef __APPLE__
+#if defined(__COSMOPOLITAN__)
+        // the same binary also runs on macOS
+        if (strcmp("x86_64", arch) == 0 &&
+            strcmp("Darwin", buffer.sysname) != 0) {
+            arch = "amd64";
+        }
+#elif !defined(__APPLE__)
         if (strcmp("x86_64", arch) == 0) {
             arch = "amd64";
         }
@@ -228,6 +234,7 @@ size_t scalanative_page_size() {
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 // The DWARF of an APE binary is kept beside it, in a per-architecture ELF:
 // foo.com.dbg (or foo.dbg) for x86_64 and foo.aarch64.elf for aarch64.
@@ -237,7 +244,9 @@ const char *scalanative_platform_debug_binary() {
     const char *exe = GetProgramExecutableName();
     if (exe != NULL) {
         size_t len = strlen(exe);
-        if (len > 4 && strcmp(exe + len - 4, ".com") == 0)
+        // foo.com or foo.exe (renamed to run on Windows) share foo's sidecars
+        if (len > 4 && (strcasecmp(exe + len - 4, ".com") == 0 ||
+                        strcasecmp(exe + len - 4, ".exe") == 0))
             len -= 4;
 #if defined(__aarch64__)
         const char *suffixes[] = {".aarch64.elf"};

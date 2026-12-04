@@ -11,6 +11,9 @@
 #include "libunwind/libunwind.h"
 #include <dlfcn.h>
 #include <string.h>
+#if defined(__COSMOPOLITAN__)
+#include <libc/runtime/symbols.internal.h>
+#endif
 
 // Set in nativelib's scala-native.properties. Without it libunwind gives up on
 // a frame with a signed return address instead of authenticating it, which
@@ -78,9 +81,32 @@ size_t scalanative_unwind_sizeof_cursor() { return sizeof(unw_cursor_t); }
 // Returns 0 on success, negative value on error.
 int scalanative_unwind_get_proc_name_by_ip(size_t ip, char *buffer,
                                            size_t length, size_t *offset) {
-// Cosmopolitan links statically and has no dladdr
-#if defined(__NetBSD__) || defined(__COSMOPOLITAN__)
+#if defined(__NetBSD__)
     return UNW_EUNSPEC;
+#elif defined(__COSMOPOLITAN__)
+    // No dladdr in statically linked APE binaries: use the symbol table that
+    // cosmo reads from the binary itself (or its .dbg sidecar), cached by it.
+    if (buffer == NULL || length == 0) {
+        return UNW_EINVAL;
+    }
+    buffer[0] = '\0';
+    struct SymbolTable *table = GetSymbolTable();
+    if (table == NULL)
+        return UNW_ENOINFO;
+    int idx = __get_symbol(table, (intptr_t)ip);
+    if (idx < 0)
+        return UNW_ENOINFO;
+    const char *name = __get_symbol_name(table, idx);
+    if (name == NULL || name[0] == '\0')
+        return UNW_ENOINFO;
+    size_t name_len = strlen(name);
+    size_t copied = name_len < length ? name_len : length - 1;
+    memcpy(buffer, name, copied);
+    buffer[copied] = '\0';
+    if (offset != NULL) {
+        *offset = ip - (size_t)(table->addr_base + table->symbols[idx].x);
+    }
+    return 0;
 #else
     if (buffer == NULL || length == 0) {
         return UNW_EINVAL;

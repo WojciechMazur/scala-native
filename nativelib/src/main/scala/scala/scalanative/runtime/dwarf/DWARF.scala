@@ -402,7 +402,7 @@ private[runtime] object DWARF {
         case DW_FORM_sec_offset =>
           if (header.is64) skipBytes(LONG)
           else skipBytes(INT)
-        case DW_FORM_flag_present =>
+        case DW_FORM_flag_present              =>
         case DW_FORM_udata | DW_FORM_ref_udata =>
           skip_leb128()
         case DW_FORM_sdata =>
@@ -564,8 +564,7 @@ private[runtime] object DWARF {
     def isConstantClass(form: Form): Boolean =
       form match {
         case DW_FORM_data1 | DW_FORM_data2 | DW_FORM_data4 | DW_FORM_data8 |
-            DW_FORM_sdata |
-            DW_FORM_udata =>
+            DW_FORM_sdata | DW_FORM_udata =>
           true
         case _ => false
       }

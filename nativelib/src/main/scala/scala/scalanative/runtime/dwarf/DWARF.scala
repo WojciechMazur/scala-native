@@ -238,6 +238,8 @@ private[runtime] object DWARF {
             abbrev
         }
         val units = readUnits(header.unit_offset, header, idx)
+        // Continue with the next unit even if an entry was not fully consumed
+        bf.seek(header.unit_offset + header.unit_length)
         Some(DIE(header, units))
       } else {
         // skipping DWARF-v5 unit
@@ -302,13 +304,15 @@ private[runtime] object DWARF {
                   line = Some(uint16().toUInt.toInt)
                 case DWARF.Form.DW_FORM_data4 =>
                   line = Some(uint32().toInt)
-                case other => line = Some(0)
+                case other =>
+                  AttributeValue.skip(header, other)
+                  line = Some(0)
               }
             } else if (attr.at == DWARF.Attribute.DW_AT_low_pc) {
               lowPC = Some(uint64())
             } else if (attr.at == DWARF.Attribute.DW_AT_high_pc &&
                 DWARF.Form.isConstantClass(attr.form)) {
-              val value = uint32()
+              val value = AttributeValue.readConstant(attr.form)
               val lowPCValue = lowPC
                 .getOrElse(
                   throw new RuntimeException(
@@ -316,7 +320,7 @@ private[runtime] object DWARF {
                   )
                 )
 
-              highPC = Some(lowPCValue + value.toLong)
+              highPC = Some(lowPCValue + value)
             } else if (attr.at == DWARF.Attribute.DW_AT_high_pc &&
                 DWARF.Form.isAddressClass(attr.form)) {
               highPC = Some(uint64())
@@ -357,6 +361,20 @@ private[runtime] object DWARF {
 
   object AttributeValue {
 
+    /** Reads a value of the constant class, as GCC and Clang encode it */
+    def readConstant(form: Form)(implicit ds: BinaryFile): Long = {
+      import Form._
+      form match {
+        case DW_FORM_data1 => uint8().toLong
+        case DW_FORM_data2 => uint16().toLong
+        case DW_FORM_data4 => uint32().toLong
+        case DW_FORM_data8 => uint64()
+        case DW_FORM_udata => read_unsigned_leb128().toLong
+        case DW_FORM_sdata => read_signed_leb128().toLong
+        case _             => throw new Exception(s"Unsupported form: $form")
+      }
+    }
+
     /** Consumes the attribute bytes. We don't want to pay the parsing price for
      *  values we are not interested in keep in sync with `parse`
      */
@@ -372,6 +390,8 @@ private[runtime] object DWARF {
           skipBytes(SHORT)
         case DW_FORM_data4 =>
           skipBytes(INT)
+        case DW_FORM_data8 | DW_FORM_ref_sig8 =>
+          skipBytes(LONG)
         case DW_FORM_addr =>
           skipBytes(header.address_size)
         case DW_FORM_flag =>
@@ -383,7 +403,7 @@ private[runtime] object DWARF {
           if (header.is64) skipBytes(LONG)
           else skipBytes(INT)
         case DW_FORM_flag_present =>
-        case DW_FORM_udata        =>
+        case DW_FORM_udata | DW_FORM_ref_udata =>
           skip_leb128()
         case DW_FORM_sdata =>
           skip_leb128()
@@ -402,6 +422,17 @@ private[runtime] object DWARF {
         case DW_FORM_block1 =>
           val len = uint8()
           skipBytes(len.toLong)
+        case DW_FORM_block2 =>
+          val len = uint16()
+          skipBytes(len.toLong)
+        case DW_FORM_block4 =>
+          val len = uint32()
+          skipBytes(len.toLong)
+        case DW_FORM_block =>
+          val len = read_unsigned_leb128()
+          skipBytes(len)
+        case DW_FORM_indirect =>
+          skip(header, read_unsigned_leb128())
         case DW_FORM_string =>
           while (ds.readByte() != 0) {}
         case _ =>
@@ -532,7 +563,8 @@ private[runtime] object DWARF {
     // DWARF v4 7.5.4 describes which form belongs to which classes
     def isConstantClass(form: Form): Boolean =
       form match {
-        case DW_FORM_data2 | DW_FORM_data4 | DW_FORM_data8 | DW_FORM_sdata |
+        case DW_FORM_data1 | DW_FORM_data2 | DW_FORM_data4 | DW_FORM_data8 |
+            DW_FORM_sdata |
             DW_FORM_udata =>
           true
         case _ => false

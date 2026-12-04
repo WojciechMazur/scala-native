@@ -148,7 +148,7 @@ private[java] object SharedHandle {
   private[java] object WakePipe {
     @resolvedAtLinktime
     private def hasPipe2: Boolean =
-      isLinux || isFreeBSD || isOpenBSD || isNetBSD
+      isLinux || isFreeBSD || isOpenBSD || isNetBSD || isCosmopolitan
 
     def apply(): WakePipe = create(nonBlockingRead = false)
 

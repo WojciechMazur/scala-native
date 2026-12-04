@@ -95,16 +95,20 @@ private[scalanative] object LLVM {
     val outpath = objPath.abs
     val isCpp = inpath.endsWith(cppExt)
     val compiler = if (isCpp) config.clangPP.abs else config.clang.abs
-    val compilec: Seq[String] =
-      Seq(compiler, "-c", inpath, "-o", outpath) ++
-        compileFlags(inpath, fileOptions)
+    val flags = compileFlags(inpath, fileOptions)
+    val compileCommands: Seq[Seq[String]] =
+      if (config.targetsCosmopolitan && inpath.endsWith(".S"))
+        cosmopolitanAssemble(inpath, objPath, flags)
+      else Seq(Seq(compiler, "-c", inpath, "-o", outpath) ++ flags)
 
     // compile
-    config.logger.running(compilec)
-    val result = Process(compilec, config.workDir.toFile) !
-      Logger.toCompilerProcessLogger(config.logger)
-    if (result != 0) {
-      throw new BuildException(s"Failed to compile ${inpath}")
+    compileCommands.foreach { compilec =>
+      config.logger.running(compilec)
+      val result = Process(compilec, config.workDir.toFile) !
+        Logger.toCompilerProcessLogger(config.logger)
+      if (result != 0) {
+        throw new BuildException(s"Failed to compile ${inpath}")
+      }
     }
 
     objPath
@@ -121,12 +125,16 @@ private[scalanative] object LLVM {
     val keepsFramePointers = config.keepsFramePointers
 
     val langOptions = {
-      if (isIR) Nil
+      // cosmocc compiles C/C++ with its patched GCC, LLVM IR needs clang
+      if (isIR && config.targetsCosmopolitan) Seq("-mclang")
+      else if (isIR) Nil
       else if (isCpp) cppOptions(analysis)
       else cOptions
     }
     val platformFlags = {
       if (config.targetsMsys) msysExtras
+      // Expose madvise and other GNU extensions declared by cosmopolitan
+      else if (config.targetsCosmopolitan && !isIR) Seq("-D_GNU_SOURCE")
       else if (config.targetsApple && config.targetsAarch64 && isIR)
         Discover.features
           .compactUnwindNonCanonical(config.compilerConfig)
@@ -167,6 +175,31 @@ private[scalanative] object LLVM {
       framePointerFlags ++
       // C and C++ options come after the general ones, so they win
       config.compileOptions ++ langOptions ++ fileOptions
+  }
+
+  /** The fat `cosmocc` wrapper rejects assembler sources: assemble them with
+   *  the per-architecture compilers, placing the aarch64 object in the
+   *  `.aarch64/` sibling directory where `cosmocc` looks for it when linking.
+   */
+  private def cosmopolitanAssemble(
+      inpath: String,
+      objPath: Path,
+      flags: Seq[String]
+  )(implicit config: Config): Seq[Seq[String]] = {
+    val bin = config.clang.toAbsolutePath.getParent
+    val aarch64Obj = objPath.getParent.resolve(".aarch64")
+    Files.createDirectories(aarch64Obj)
+    // fixupobj rejects objects without symbols, e.g. from sources whose
+    // content is disabled by the preprocessor for this target
+    val asmFlags = flags :+ "-Wa,--defsym,__scalanative_cosmo_asm=0"
+    Seq(
+      "x86_64" -> objPath,
+      "aarch64" -> aarch64Obj.resolve(objPath.getFileName)
+    ).map {
+      case (arch, out) =>
+        Seq(bin.resolve(s"$arch-unknown-cosmo-cc").abs, "-c", inpath) ++
+          Seq("-o", out.abs) ++ asmFlags
+    }
   }
 
   /** Links a collection of `.ll.o` files and the `.o` files from the
@@ -316,7 +349,8 @@ private[scalanative] object LLVM {
       // * libdl for our vendored libunwind implementation.
       // * libpthread for process APIs and parallel garbage collection.
       val platformsLinks =
-        if (config.targetsWindows) Nil
+        if (config.targetsCosmopolitan) Nil // all in cosmopolitan.a
+        else if (config.targetsWindows) Nil
         else if (config.targetsOpenBSD) Seq("pthread")
         else if (config.targetsNetBSD) Seq("pthread", "m")
         else Seq("pthread", "dl", "m")
@@ -331,7 +365,7 @@ private[scalanative] object LLVM {
     // in a separate library there, so we use it only in other UNIX targets
     // (also Windows on msys and cgwin)
     val asNeededLinkerFlags =
-      if (config.targetsWindows || config.targetsApple) Nil
+      if (config.targetsWindows || config.targetsApple || config.targetsCosmopolitan) Nil
       else List("-Wl,--as-needed")
     val linkopts =
       asNeededLinkerFlags ++ config.linkingOptions ++ links.map("-l" + _)
@@ -404,7 +438,15 @@ private[scalanative] object LLVM {
       if (isCppRuntimeRequired(config, analysis)) config.clangPP.abs
       else config.clang.abs
 
-    val command = Seq(compiler, s"@${configFile.getAbsolutePath()}")
+    // cosmocc treats `@file` as a source file, pass arguments directly
+    val command =
+      if (config.targetsCosmopolitan)
+        compiler +: scala.io.Source
+          .fromFile(configFile)
+          .getLines()
+          .toList
+          .map(_.replace("\\ ", " "))
+      else Seq(compiler, s"@${configFile.getAbsolutePath()}")
     config.logger.running(command)
     Process(command, config.workDir.toFile())
   }
@@ -550,6 +592,7 @@ private[scalanative] object LLVM {
 
   private def target(implicit config: Config): Seq[String] =
     config.compilerConfig.targetTriple match {
+      case Some(_) if config.targetsCosmopolitan => Nil
       case Some(tt) => Seq("-target", tt)
       case None     => Seq("-Wno-override-module")
     }
@@ -614,7 +657,7 @@ private[scalanative] object LLVM {
 
   private def buildTargetLinkOpts(implicit config: Config): Seq[String] = {
     val optRdynamic =
-      if (config.targetsWindows) Nil
+      if (config.targetsWindows || config.targetsCosmopolitan) Nil
       else {
         if (config.linkingOptions.contains("-static")) Nil
         else Seq("-rdynamic")

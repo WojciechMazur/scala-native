@@ -10,6 +10,8 @@
 
 #include <stddef.h>
 
+#if !defined(__COSMOPOLITAN__) // no if_nameindex
+
 struct scalanative_if_nameindex {
     unsigned int if_index;
     char *if_name;
@@ -35,6 +37,7 @@ _Static_assert(offsetof(struct scalanative_if_nameindex, if_name) ==
                "Unexpected offset: scalanative_if_nameindex.if_name");
 
 #endif // __STDC_VERSION__
+#endif // !__COSMOPOLITAN__
 #endif
 
 // Symbolic constants

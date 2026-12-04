@@ -18,8 +18,23 @@ private[build] object Validator {
     (validateMainClass(_))
       .andThen(validateClasspath)
       .andThen(validateWindowsTarget)
+      .andThen(validateCosmopolitanTarget)
       .andThen(validateCompileConfig)
       .apply(config)
+
+  /** The Cosmopolitan toolchain (cosmocc) is detected from its `--version`
+   *  output. Pin its target triple so that host-based platform defaults
+   *  (e.g. `targetsMac` on a macOS host) do not apply.
+   */
+  private def validateCosmopolitanTarget(config: Config): Config = {
+    val c = config.compilerConfig
+    if (c.targetTriple.isDefined || !Files.exists(c.clang)) config
+    else {
+      val detected = Discover.targetTriple(c)
+      if (TargetTriple.parse(detected).os != TargetTriple.OS.Cosmo) config
+      else config.withCompilerConfig(_.withTargetTriple(detected))
+    }
+  }
 
   private def validateWindowsTarget(config: Config): Config = {
     val c = config.compilerConfig

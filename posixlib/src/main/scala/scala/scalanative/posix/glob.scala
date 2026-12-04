@@ -118,7 +118,8 @@ object globOps {
 
   @resolvedAtLinktime
   private def useLinuxLayout: Boolean =
-    LinktimeInfo.isLinux && !LinktimeInfo.isAndroid
+    // Cosmopolitan uses the glob_t of musl
+    (LinktimeInfo.isLinux || LinktimeInfo.isCosmopolitan) && !LinktimeInfo.isAndroid
 
   implicit class glob_tOps(val ptr: Ptr[glob_t]) extends AnyVal {
     def gl_pathc: size_t = ptr._1 // Count of paths matched by pattern.

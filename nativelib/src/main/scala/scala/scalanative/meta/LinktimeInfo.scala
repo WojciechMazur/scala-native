@@ -19,6 +19,10 @@ object LinktimeInfo {
   @resolvedAtLinktime
   def isLinux: Boolean = target.os == "linux"
 
+  /** Cosmopolitan libc (APE binary): POSIX API, the OS is known at runtime */
+  @resolvedAtLinktime
+  def isCosmopolitan: Boolean = target.os == "cosmo"
+
   @resolvedAtLinktime
   def isAndroid: Boolean = target.env == "android"
 

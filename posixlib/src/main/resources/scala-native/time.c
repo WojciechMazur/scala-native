@@ -135,7 +135,8 @@ _Static_assert(offsetof(struct scalanative_timespec, tv_nsec) ==
 
 // struct itimer
 
-#if !defined(__APPLE__) // no itimer on Apple
+#if !defined(__APPLE__) &&                                                     \
+    !defined(__COSMOPOLITAN__) // no itimer on Apple, Cosmo
 _Static_assert(sizeof(struct scalanative_itimerspec) ==
                    sizeof(struct itimerspec),
                "Unexpected size: struct itimer");

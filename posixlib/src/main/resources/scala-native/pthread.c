@@ -42,6 +42,13 @@ pthread_once_t scalanative_pthread_once_init() {
     return once_block;
 }
 
+// Cosmopolitan has no priority protocols: use the Linux values
+#ifndef PTHREAD_PRIO_NONE
+#define PTHREAD_PRIO_NONE 0
+#define PTHREAD_PRIO_INHERIT 1
+#define PTHREAD_PRIO_PROTECT 2
+#endif
+
 int scalanative_pthread_prio_inherit() { return PTHREAD_PRIO_INHERIT; }
 
 int scalanative_pthread_prio_none() { return PTHREAD_PRIO_NONE; }

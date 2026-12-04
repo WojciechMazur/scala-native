@@ -196,8 +196,8 @@ object Discover {
     }
   }
 
-  /** Recognizes the Cosmopolitan toolchain wrapper (`cosmocc`, `cosmoc++`).
-   *  Its `--version` prints a GCC banner, while LLVM IR is compiled with the
+  /** Recognizes the Cosmopolitan toolchain wrapper (`cosmocc`, `cosmoc++`). Its
+   *  `--version` prints a GCC banner, while LLVM IR is compiled with the
    *  bundled clang (`-mclang`), whose version is reported instead. The wrapper
    *  always builds fat x86_64 + aarch64 binaries, so the triple names no arch.
    */

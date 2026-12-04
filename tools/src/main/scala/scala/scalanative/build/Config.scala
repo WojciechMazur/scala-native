@@ -127,15 +127,23 @@ sealed trait Config {
   /** The options passed to LLVM's linker. */
   def linkingOptions: Seq[String] =
     if (!targetsCosmopolitan) compilerConfig.linkingOptions
-    else withoutHostDefaults(compilerConfig.linkingOptions, Discover.linkingOptions())
+    else
+      withoutHostDefaults(
+        compilerConfig.linkingOptions,
+        Discover.linkingOptions()
+      )
 
   /** The compilation options passed to LLVM. */
   def compileOptions: Seq[String] =
     if (!targetsCosmopolitan) compilerConfig.compileOptions
-    else withoutHostDefaults(compilerConfig.compileOptions, Discover.compileOptions())
+    else
+      withoutHostDefaults(
+        compilerConfig.compileOptions,
+        Discover.compileOptions()
+      )
 
-  /** cosmocc brings its own headers and libraries: drop the host defaults
-   *  (e.g. Homebrew include/lib dirs) and clang-only flags added by [[Discover]].
+  /** cosmocc brings its own headers and libraries: drop the host defaults (e.g.
+   *  Homebrew include/lib dirs) and clang-only flags added by [[Discover]].
    */
   private def withoutHostDefaults(
       options: Seq[String],
@@ -210,7 +218,8 @@ sealed trait Config {
     }
   }
 
-  /** Cosmopolitan libc (APE binaries via cosmocc): POSIX, OS chosen at runtime */
+  /** Cosmopolitan libc (APE binaries via cosmocc): POSIX, OS chosen at runtime
+   */
   private[scalanative] lazy val targetsCosmopolitan: Boolean =
     compilerConfig.targetTriple.exists { customTriple =>
       TargetTriple.parse(customTriple).os == TargetTriple.OS.Cosmo

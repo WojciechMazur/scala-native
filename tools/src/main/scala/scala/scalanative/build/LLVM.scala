@@ -288,7 +288,8 @@ private[scalanative] object LLVM {
     // in a separate library there, so we use it only in other UNIX targets
     // (also Windows on msys and cgwin)
     val asNeededLinkerFlags =
-      if (config.targetsWindows || config.targetsApple || config.targetsCosmopolitan) Nil
+      if (config.targetsWindows || config.targetsApple || config.targetsCosmopolitan)
+        Nil
       else List("-Wl,--as-needed")
     val linkopts =
       asNeededLinkerFlags ++ config.linkingOptions ++ links.map("-l" + _)
@@ -512,8 +513,8 @@ private[scalanative] object LLVM {
   private def target(implicit config: Config): Seq[String] =
     config.compilerConfig.targetTriple match {
       case Some(_) if config.targetsCosmopolitan => Nil
-      case Some(tt) => Seq("-target", tt)
-      case None     => Seq("-Wno-override-module")
+      case Some(tt)                              => Seq("-target", tt)
+      case None                                  => Seq("-Wno-override-module")
     }
 
   private def opt(implicit config: Config): String =

@@ -8,6 +8,12 @@
 // Symbolic constants, roughly in POSIX declaration order
 
 // idtype_t
+// Cosmopolitan has no waitid: use the Linux values
+#ifndef P_ALL
+#define P_ALL 0
+#define P_PID 1
+#define P_PGID 2
+#endif
 int scalanative_c_p_all() { return P_ALL; }   // POSIX enum: idtype_t
 int scalanative_c_p_pgid() { return P_PGID; } // POSIX enum: idtype_t
 int scalanative_c_p_pid() { return P_PID; }   // POSIX enum: idtype_t

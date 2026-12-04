@@ -160,14 +160,21 @@ fallback:;
         }
     }
     fclose(maps);
-#elif defined(__FreeBSD__) || defined(__NetBSD__)
+#elif defined(__FreeBSD__) || defined(__NetBSD__) || defined(__COSMOPOLITAN__)
     pthread_attr_t attr;
+#if defined(__COSMOPOLITAN__)
+    // Cosmopolitan reports the stack of every thread, the main one included,
+    // on each OS it runs on
+    if (pthread_getattr_np(pthread_self(), &attr) != 0)
+        return false;
+#else
     if (pthread_attr_init(&attr) != 0)
         return false;
     if (pthread_attr_get_np(pthread_self(), &attr) != 0) {
         pthread_attr_destroy(&attr);
         return false;
     }
+#endif
     void *stackTop;
     size_t stackSize;
     int status = pthread_attr_getstack(&attr, &stackTop, &stackSize);

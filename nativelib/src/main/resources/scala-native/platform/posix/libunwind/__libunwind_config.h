@@ -12,6 +12,13 @@
 #ifndef ____LIBUNWIND_CONFIG_H__
 #define ____LIBUNWIND_CONFIG_H__
 
+// [scala-native] Cosmopolitan: dl_iterate_phdr reports no program headers
+// for APE binaries. As in cosmo's own libunwind, find unwind tables through
+// the __eh_frame_start/__eh_frame_end symbols defined by ape.lds.
+#if defined(__COSMOPOLITAN__) && !defined(_LIBUNWIND_IS_BAREMETAL)
+#define _LIBUNWIND_IS_BAREMETAL 1
+#endif
+
 #define _LIBUNWIND_VERSION 230000
 
 #if defined(__arm__) && !defined(__USING_SJLJ_EXCEPTIONS__) && \

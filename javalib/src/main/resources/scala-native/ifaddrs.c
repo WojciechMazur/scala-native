@@ -40,7 +40,12 @@ struct scalanative_ifaddrs {
     unsigned int ifa_flags;       /* Flags from SIOCGIFFLAGS */
     struct sockaddr *ifa_addr;    /* Address of interface */
     struct sockaddr *ifa_netmask; /* Netmask of interface */
-#ifndef __linux__
+#if defined(__COSMOPOLITAN__)
+    union { // Linux layout, but members named like the macros of glibc
+        struct sockaddr *ifa_broadaddr;
+        struct sockaddr *ifa_dstaddr;
+    };
+#elif !defined(__linux__)
     struct sockaddr *ifa_dstaddr; // macOS/BSD #define's ifa_broadcast to this.
 #else
     union {

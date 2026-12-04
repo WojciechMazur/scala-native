@@ -1,7 +1,7 @@
 #if defined(SCALANATIVE_COMPILE_ALWAYS) || defined(__SCALANATIVE_POSIX_WORDEXP)
 #if defined(__unix__) || defined(__unix) || defined(unix) ||                   \
     (defined(__APPLE__) && defined(__MACH__))
-#ifndef __OpenBSD__
+#if !defined(__OpenBSD__) && !defined(__COSMOPOLITAN__) // no wordexp
 
 #include <stddef.h>
 #include <wordexp.h>
@@ -45,7 +45,7 @@ _Static_assert(offsetof(struct scalanative_wordexp_t, we_offs) ==
 #endif // Unix or Mac OS
 
 // flags
-#if !defined(__OpenBSD__)
+#if !defined(__OpenBSD__) && !defined(__COSMOPOLITAN__)
 int scalanative_wrde_append() { return WRDE_APPEND; };
 
 int scalanative_wrde_dooffs() { return WRDE_DOOFFS; };

@@ -86,6 +86,9 @@ int scalanative_stdout_fileno() { return STDOUT_FILENO; }
 
 int scalanative_stderr_fileno() { return STDERR_FILENO; }
 
+#if defined(__COSMOPOLITAN__)
+#include <termios.h> // cosmo declares _POSIX_VDISABLE there
+#endif
 int scalanative__posix_vdisable() { return _POSIX_VDISABLE; }
 
 // confstr

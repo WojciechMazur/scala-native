@@ -78,7 +78,8 @@ size_t scalanative_unwind_sizeof_cursor() { return sizeof(unw_cursor_t); }
 // Returns 0 on success, negative value on error.
 int scalanative_unwind_get_proc_name_by_ip(size_t ip, char *buffer,
                                            size_t length, size_t *offset) {
-#ifdef __NetBSD__
+// Cosmopolitan links statically and has no dladdr
+#if defined(__NetBSD__) || defined(__COSMOPOLITAN__)
     return UNW_EUNSPEC;
 #else
     if (buffer == NULL || length == 0) {

@@ -171,6 +171,8 @@ sealed trait NativeConfig {
     val arch = configuredOrDetectedTriple.arch
     if (isArch32Bit(arch)) true
     else if (isArch64Bit(arch)) false
+    // Cosmopolitan fat binaries: both x86_64 and aarch64 are 64-bit
+    else if (configuredOrDetectedTriple.os == OS.Cosmo) false
     else {
       println(
         s"Unexpected architecture in target triple: ${arch}, defaulting to 64-bit"

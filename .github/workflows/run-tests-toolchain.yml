@@ -11,6 +11,8 @@ permissions:
 
 env:
   CI_SHARE_BUILD_OUTPUTS: ${{ vars.CI_SHARE_BUILD_OUTPUTS != 'false' }}
+  COSMOCC_VERSION: "4.0.2"
+  COSMOCC_SHA256: "85b8c37a406d862e656ad4ec14be9f6ce474c1b436b9615e91a55208aced3f44"
 
 jobs:
   tools-tests:
@@ -92,15 +94,12 @@ jobs:
           SCALANATIVE_MODE: release-fast
         run: sbt "test-runtime-native 3"
 
-  # cosmocc as the C/C++ compiler: one fat APE binary (x86_64 + aarch64) built
+  # One fat APE binary (x86_64 + aarch64) built
   # here and run on every CPU and OS below
   cosmopolitan:
     name: Cosmopolitan build
     if: inputs.extended
     runs-on: ubuntu-24.04
-    env:
-      COSMOCC_VERSION: "4.0.2"
-      COSMOCC_SHA256: "85b8c37a406d862e656ad4ec14be9f6ce474c1b436b9615e91a55208aced3f44"
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/linux-setup-env
@@ -110,7 +109,8 @@ jobs:
       - uses: ./.github/actions/restore-build-outputs
         with:
           scala-version: "3"
-      - name: Install cosmocc
+      - &install-cosmocc
+        name: Install cosmocc
         run: |
           zip="$RUNNER_TEMP/cosmocc.zip"
           curl -fsSL -o "$zip" "https://github.com/jart/cosmopolitan/releases/download/$COSMOCC_VERSION/cosmocc-$COSMOCC_VERSION.zip"
@@ -177,3 +177,33 @@ jobs:
             # a shell script, as it does on a user's machine
             sh ./smoke ${{ matrix.arch }}
           fi
+
+  # cosmocc (Cosmopolitan libc) as the C/C++ compiler
+  cosmopolitan-tests:
+    name: Runtime cosmopolitan
+    if: inputs.extended
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+          native-toolchain: false
+      - uses: ./.github/actions/restore-build-outputs
+        with:
+          scala-version: "3"
+      - *install-cosmocc
+      # Discover looks for clang and clang++ in LLVM_BIN and detects
+      # Cosmopolitan from their --version. They must sit next to cosmocc,
+      # where the build finds its per-architecture compilers.
+      - name: Use cosmocc as clang
+        run: |
+          printf '#!/bin/sh\nexec "%s/cosmocc" "$@"\n' "$COSMOCC_BIN" > "$COSMOCC_BIN/clang"
+          printf '#!/bin/sh\nexec "%s/cosmoc++" "$@"\n' "$COSMOCC_BIN" > "$COSMOCC_BIN/clang++"
+          chmod +x "$COSMOCC_BIN/clang" "$COSMOCC_BIN/clang++"
+          echo "LLVM_BIN=$COSMOCC_BIN" >> "$GITHUB_ENV"
+      - name: Run tests
+        timeout-minutes: 90
+        env:
+          SCALANATIVE_MODE: release-fast
+        run: sbt "test-runtime-native 3"

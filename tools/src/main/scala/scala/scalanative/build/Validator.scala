@@ -23,8 +23,8 @@ private[build] object Validator {
       .apply(config)
 
   /** The Cosmopolitan toolchain (cosmocc) is detected from its `--version`
-   *  output. Pin its target triple so that host-based platform defaults
-   *  (e.g. `targetsMac` on a macOS host) do not apply.
+   *  output. Pin its target triple so that host-based platform defaults (e.g.
+   *  `targetsMac` on a macOS host) do not apply.
    */
   private def validateCosmopolitanTarget(config: Config): Config = {
     val c = config.compilerConfig

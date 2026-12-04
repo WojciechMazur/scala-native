@@ -42,8 +42,30 @@ object CosmopolitanSmoke {
         buf,
         512,
         c"%d %d %d %d %d %d %d %d %d %d|%.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f|%s %ld",
-        toCVarArgList(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1.5, 2.5, 3.5, 4.5, 5.5,
-          6.5, 7.5, 8.5, 9.5, 10.5, c"str", Long.MaxValue)
+        toCVarArgList(
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          1.5,
+          2.5,
+          3.5,
+          4.5,
+          5.5,
+          6.5,
+          7.5,
+          8.5,
+          9.5,
+          10.5,
+          c"str",
+          Long.MaxValue
+        )
       )
       val out = fromCString(buf)
       check(
@@ -74,8 +96,9 @@ object CosmopolitanSmoke {
     System.gc()
     check(
       "GC and threads",
-      counter.get == 400000 && keep.zipWithIndex.forall { case (s, i) =>
-        s == s"item-${20 - i}-${20 - i}"
+      counter.get == 400000 && keep.zipWithIndex.forall {
+        case (s, i) =>
+          s == s"item-${20 - i}-${20 - i}"
       },
       s"counter = ${counter.get}"
     )

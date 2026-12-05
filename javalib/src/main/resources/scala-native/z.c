@@ -3,9 +3,17 @@
 #if defined(__COSMOPOLITAN__)
 // Bundled in libcosmo, with the symbols renamed to _Cz_*
 #include <third_party/zlib/zlib.h>
-// Its gzgetc macro falls back to an undefined __gzgetc, call the function
+// Its gzgetc macro falls back to an undefined __gzgetc, and libcosmo only
+// has the gzgetc_ function
 #undef gzgetc
-#define gzgetc _Cz_gzgetc
+#define gzgetc gzgetc_
+// libcosmo only has the versioned inflateBackInit_, which zlib.h does not
+// declare
+int inflateBackInit_(z_streamp strm, int windowBits, unsigned char *window,
+                     const char *version, int stream_size);
+#define inflateBackInit(strm, windowBits, window)                              \
+    inflateBackInit_((strm), (windowBits), (window), ZLIB_VERSION,             \
+                     (int)sizeof(z_stream))
 // It has 64-bit offsets only
 typedef z_off64_t z_off_t;
 #else

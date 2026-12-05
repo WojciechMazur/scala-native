@@ -172,7 +172,12 @@ jobs:
           else
             # Without a registered APE loader the binary bootstraps itself as
             # a shell script, as it does on a user's machine
-            sh ./smoke ${{ matrix.arch }}
+            sh ./smoke ${{ matrix.arch }} || {
+              # Trace the self-bootstrapping shell script on failure
+              which -a sh dd gzip cc || true
+              sh -x ./smoke ${{ matrix.arch }} 2>&1 | tail -40
+              exit 1
+            }
           fi
 
   # cosmocc (Cosmopolitan libc) as the C/C++ compiler

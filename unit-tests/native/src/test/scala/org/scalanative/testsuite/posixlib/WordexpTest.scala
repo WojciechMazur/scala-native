@@ -39,8 +39,8 @@ class WordexpTest {
       "musl and Termux wordexp do not return WRDE_BADCHAR for ';'",
       isMusl || LinktimeInfo.isAndroid
     )
-    if (!isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple)) Zone.acquire {
-      implicit z =>
+    if (!isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple))
+      Zone.acquire { implicit z =>
         val wrdeP = stackalloc[wordexp_t]()
 
         /* wordexp is defined as using the sh shell. That shell does not
@@ -55,7 +55,7 @@ class WordexpTest {
         } finally {
           wordfree(wrdeP)
         }
-    }
+      }
   }
 
   @Test def wordexpTildeExpansion: Unit = {
@@ -64,8 +64,8 @@ class WordexpTest {
       !isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple)
     )
 
-    if (!isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple)) Zone.acquire {
-      implicit z =>
+    if (!isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple))
+      Zone.acquire { implicit z =>
         val wrdeP = stackalloc[wordexp_t]()
 
         val pattern = "~"
@@ -86,7 +86,7 @@ class WordexpTest {
         } finally {
           wordfree(wrdeP)
         }
-    } // !isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple)
+      } // !isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple)
   }
 
   @Test def wordexpVariableSubstitution: Unit = {
@@ -108,8 +108,8 @@ class WordexpTest {
       hasHomeEnvvar != null
     )
 
-    if (!isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple)) Zone.acquire {
-      implicit z =>
+    if (!isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple))
+      Zone.acquire { implicit z =>
         val wrdeP = stackalloc[wordexp_t]()
 
         val pattern = "Phil $HOME Ochs"
@@ -130,6 +130,6 @@ class WordexpTest {
         } finally {
           wordfree(wrdeP)
         }
-    } // !isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple)
+      } // !isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple)
   }
 }

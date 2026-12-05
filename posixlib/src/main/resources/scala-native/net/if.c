@@ -10,7 +10,37 @@
 
 #include <stddef.h>
 
-#if !defined(__COSMOPOLITAN__) // no if_nameindex
+#if defined(__COSMOPOLITAN__)
+// Cosmopolitan has no if_nameindex(3) family: report that no interface can
+// be named or listed
+#include <errno.h>
+
+struct if_nameindex {
+    unsigned int if_index;
+    char *if_name;
+};
+
+unsigned int if_nametoindex(const char *ifname) {
+    (void)ifname;
+    errno = ENXIO;
+    return 0;
+}
+
+char *if_indextoname(unsigned int ifindex, char *ifname) {
+    (void)ifindex;
+    (void)ifname;
+    errno = ENXIO;
+    return NULL;
+}
+
+struct if_nameindex *if_nameindex(void) {
+    errno = ENOSYS;
+    return NULL;
+}
+
+void if_freenameindex(struct if_nameindex *ptr) { (void)ptr; }
+
+#else // no if_nameindex
 
 struct scalanative_if_nameindex {
     unsigned int if_index;

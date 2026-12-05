@@ -262,7 +262,11 @@ private[scalanative] object LLVM {
   )(implicit config: Config, analysis: ReachabilityAnalysis.Result) = {
     val workDir = config.workDir
     val links = {
-      val srclinks = analysis.links.map(_.name)
+      // zlib is part of libcosmo, which cosmocc always links
+      val bundledLinks =
+        if (config.targetsCosmopolitan) Set("z") else Set.empty[String]
+      val srclinks =
+        analysis.links.map(_.name).filterNot(bundledLinks.contains)
       // FreeBSD packages the thread-enabled Boehm collector separately.
       val gclinks =
         if (config.gc == GC.boehm && config.targetsFreeBSD) Seq("gc-threaded")

@@ -1,6 +1,16 @@
 #ifdef __SCALANATIVE_JAVALIB_Z
 
+#if defined(__COSMOPOLITAN__)
+// Bundled in libcosmo, with the symbols renamed to _Cz_*
+#include <third_party/zlib/zlib.h>
+// Its gzgetc macro falls back to an undefined __gzgetc, call the function
+#undef gzgetc
+#define gzgetc _Cz_gzgetc
+// It has 64-bit offsets only
+typedef z_off64_t z_off_t;
+#else
 #include <zlib.h>
+#endif
 
 int scalanative_z_no_flush() { return Z_NO_FLUSH; }
 

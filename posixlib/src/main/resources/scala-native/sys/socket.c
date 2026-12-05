@@ -101,11 +101,11 @@ _Static_assert(sizeof(struct msghdr) == 28,
                "Unexpected size: struct msghdr, expected 28");
 _Static_assert(sizeof(struct msghdr) == sizeof(struct scalanative_msghdr),
                "sizeof mismatch: OS & SN msghdr");
-#elif defined(__linux__) // __LP64__
+#elif defined(__linux__) || defined(__COSMOPOLITAN__) // Linux ABI, LP64
 // Only do a rough check, will use conversion mapping routines in C code.
 _Static_assert(sizeof(struct msghdr) == 56,
                "Unexpected size: struct msghdr, expected 56");
-#else                    // 64 bit POSIX - macOS, FreeBSD
+#else  // 64 bit POSIX - macOS, FreeBSD
 
 // Will use direct passthru to C, so check all fields.
 _Static_assert(sizeof(struct msghdr) == 48,
@@ -141,7 +141,7 @@ _Static_assert(offsetof(struct msghdr, msg_controllen) ==
 _Static_assert(offsetof(struct msghdr, msg_flags) ==
                    offsetof(struct scalanative_msghdr, msg_flags),
                "offset mismatch: OS & SN msg_flags expected 44");
-#endif                   // POSIX msghdr
+#endif // POSIX msghdr
 
 // POSIX 2018 & prior 12 byte definition, Linux uses 16 bytes.
 struct scalanative_cmsghdr {
@@ -153,11 +153,11 @@ struct scalanative_cmsghdr {
 #if defined(__ILP32__)
 _Static_assert(sizeof(struct cmsghdr) == 12,
                "Unexpected size: struct cmsghdr, expected 12");
-#elif defined(__linux__) // __LP64__
+#elif defined(__linux__) || defined(__COSMOPOLITAN__) // Linux ABI, LP64
 // Only do a rough check, developer must pass OS cmsghdr in & expect same back.
 _Static_assert(sizeof(struct cmsghdr) == 16,
                "Unexpected size: struct msghdr, expected 16");
-#else                    // 64 bit POSIX - macOS, FreeBSD
+#else  // 64 bit POSIX - macOS, FreeBSD
 
 // Will use direct passthru to C, so check all fields.
 _Static_assert(sizeof(struct cmsghdr) == 12,
@@ -177,9 +177,9 @@ _Static_assert(offsetof(struct cmsghdr, cmsg_level) ==
 _Static_assert(offsetof(struct cmsghdr, cmsg_type) ==
                    offsetof(struct scalanative_cmsghdr, cmsg_type),
                "offset mismatch: OS & SN cmsg_type expected 8");
-#endif                   // POSIX cmsghdr
-#endif                   // structure size checking
-#endif                   // !_WIN32
+#endif // POSIX cmsghdr
+#endif // structure size checking
+#endif // !_WIN32
 
 // Symbolic constants
 

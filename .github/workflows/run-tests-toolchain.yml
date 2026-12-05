@@ -125,11 +125,8 @@ jobs:
       - name: Link smoke test
         timeout-minutes: 45
         run: |
-          sbt \
-            'set LocalProject("sandbox3") / Compile / unmanagedSourceDirectories := Seq(file("scripts/ci/cosmopolitan"))' \
-            'set LocalProject("sandbox3") / Compile / mainClass := Some("CosmopolitanSmoke")' \
-            'set LocalProject("sandbox3") / nativeConfig ~= (_.withClang(java.nio.file.Paths.get(sys.env("COSMOCC_BIN"), "cosmocc")).withClangPP(java.nio.file.Paths.get(sys.env("COSMOCC_BIN"), "cosmoc++")).withMode(scala.scalanative.build.Mode.releaseFast))' \
-            sandbox3/nativeLink
+          # One argument: the sbt thin client joins separate ones into one command
+          sbt 'set Seq(LocalProject("sandbox3") / Compile / unmanagedSourceDirectories := Seq(file("scripts/ci/cosmopolitan")), LocalProject("sandbox3") / Compile / mainClass := Some("CosmopolitanSmoke"), LocalProject("sandbox3") / nativeConfig ~= (_.withClang(java.nio.file.Paths.get(sys.env("COSMOCC_BIN"), "cosmocc")).withClangPP(java.nio.file.Paths.get(sys.env("COSMOCC_BIN"), "cosmoc++")).withMode(scala.scalanative.build.Mode.releaseFast))); sandbox3/nativeLink'
           bin=$(find . -path '*/sandbox/native/CosmopolitanSmoke' -type f | head -1)
           mkdir dist
           # The debug sidecars (.com.dbg x86_64, .aarch64.elf) give stack

@@ -185,7 +185,13 @@ void scalanative_set_os_props(void (*add_prop)(const char *, const char *)) {
         }
 #endif
 // On all platforms except MacOSX replace x86_64 with amd64
-#ifndef __APPLE__
+#if defined(__COSMOPOLITAN__)
+        // the same binary also runs on macOS
+        if (strcmp("x86_64", arch) == 0 &&
+            strcmp("Darwin", buffer.sysname) != 0) {
+            arch = "amd64";
+        }
+#elif !defined(__APPLE__)
         if (strcmp("x86_64", arch) == 0) {
             arch = "amd64";
         }
@@ -220,4 +226,52 @@ size_t scalanative_page_size() {
         }
     }
     return pageSize;
+}
+
+#if defined(__COSMOPOLITAN__)
+#include <cosmo.h>
+#include <libc/runtime/symbols.internal.h>
+#include <limits.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include <unistd.h>
+// The DWARF of an APE binary is kept beside it, in a per-architecture ELF:
+// foo.com.dbg (or foo.dbg) for x86_64 and foo.aarch64.elf for aarch64.
+// FindDebugBinary() falls back to the APE itself, which has no DWARF.
+const char *scalanative_platform_debug_binary() {
+    static char path[PATH_MAX];
+    const char *exe = GetProgramExecutableName();
+    if (exe != NULL) {
+        size_t len = strlen(exe);
+        // foo.com or foo.exe (renamed to run on Windows) share foo's sidecars
+        if (len > 4 && (strcasecmp(exe + len - 4, ".com") == 0 ||
+                        strcasecmp(exe + len - 4, ".exe") == 0))
+            len -= 4;
+#if defined(__aarch64__)
+        const char *suffixes[] = {".aarch64.elf"};
+#else
+        const char *suffixes[] = {".com.dbg", ".dbg"};
+#endif
+        for (size_t i = 0; i < sizeof(suffixes) / sizeof(*suffixes); i++) {
+            int n = snprintf(path, sizeof(path), "%.*s%s", (int)len, exe,
+                             suffixes[i]);
+            if (n > 0 && n < (int)sizeof(path) && access(path, R_OK) == 0)
+                return path;
+        }
+    }
+    return FindDebugBinary();
+}
+#else
+const char *scalanative_platform_debug_binary() { return NULL; }
+#endif
+
+// Cosmopolitan binaries share one LLVM IR between x86_64 and aarch64, while
+// the C sources are compiled for each: tells the running architecture.
+bool scalanative_platform_is_aarch64() {
+#if defined(__aarch64__)
+    return true;
+#else
+    return false;
+#endif
 }

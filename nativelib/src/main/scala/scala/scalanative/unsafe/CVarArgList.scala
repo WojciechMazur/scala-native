@@ -3,6 +3,7 @@ package unsafe
 
 import scala.language.implicitConversions
 
+import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.meta.LinktimeInfo._
 import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.{Array => _, _}
@@ -56,15 +57,28 @@ object CVarArgList {
   @resolvedAtLinktime
   def isRiscV64 = target.arch == "riscv64"
 
-  private final val countGPRegisters =
-    if (isArm64 && !isWindowsOrApple) 8
+  /* AAPCS64 va_list (aarch64 other than Apple and Windows), else System V.
+   * Cosmopolitan binaries use the same IR for x86_64 and aarch64, and the
+   * System V / AAPCS64 conventions on every OS: the arch is known at runtime.
+   */
+  @alwaysinline private def useAarch64Layout: Boolean =
+    if (isCosmopolitan) Platform.isAarch64()
+    else isArm64 && !isWindowsOrApple
+
+  // Register save area order; runtime-checked as before outside Cosmopolitan
+  @alwaysinline private def aarch64Storage: Boolean =
+    if (isCosmopolitan) Platform.isAarch64()
+    else PlatformExt.isArm64
+
+  @alwaysinline private def countGPRegisters =
+    if (useAarch64Layout) 8
     else 6
   private final val countFPRegisters = 8
-  private final val fpRegisterWords =
-    if (isArm64 && !isWindowsOrApple)
+  @alwaysinline private def fpRegisterWords =
+    if (useAarch64Layout)
       16 / castRawSizeToInt(Intrinsics.sizeOf[Size])
     else 2
-  private final val registerSaveWords =
+  @alwaysinline private def registerSaveWords =
     countGPRegisters + countFPRegisters * fpRegisterWords
 
   /** Construct C-style vararg list from Scala sequence. */
@@ -136,7 +150,7 @@ object CVarArgList {
       if (isDouble && fpRegistersUsed < countFPRegisters) {
         val fpRegistersSize = fpRegistersUsed * fpRegisterWords
         var startIndex =
-          if (PlatformExt.isArm64) fpRegistersSize
+          if (aarch64Storage) fpRegistersSize
           else countGPRegisters + fpRegistersSize
         encoded.foreach { w =>
           storage(startIndex) = w
@@ -145,7 +159,7 @@ object CVarArgList {
         fpRegistersUsed += 1
       } else if (encoded.size == 1 && !isDouble && gpRegistersUsed < countGPRegisters) {
         val startIndex =
-          if (PlatformExt.isArm64)
+          if (aarch64Storage)
             fpRegisterWords * countFPRegisters + gpRegistersUsed
           else gpRegistersUsed
         storage(startIndex) = encoded(0)
@@ -167,22 +181,20 @@ object CVarArgList {
         wordsUsed * castRawSizeToInt(Intrinsics.sizeOf[Long])
       )
     )
-    val rawPtr = if (isArm64) {
-      if (isApple) toRawPtr(storageStart)
-      else {
-        val vrTop = resultStorage + fpRegisterWords * countFPRegisters
-        val grTop = vrTop + countGPRegisters
-        val va = z
-          .alloc(unsignedOf(Intrinsics.sizeOf[CVaList]))
-          .asInstanceOf[Ptr[CVaList]]
-        va.stack = grTop.asInstanceOf[Ptr[Size]]
-        va.grTop = grTop.asInstanceOf[Ptr[Size]]
-        va.vrTop = vrTop.asInstanceOf[Ptr[Size]]
-        va.grOffset = -64 // Constants copy pasted from Swift
-        va.vrOffset = -128
-        toRawPtr(va)
-      }
-    } else {
+    def aapcs64VaList(): RawPtr = {
+      val vrTop = resultStorage + fpRegisterWords * countFPRegisters
+      val grTop = vrTop + countGPRegisters
+      val va = z
+        .alloc(unsignedOf(Intrinsics.sizeOf[CVaList]))
+        .asInstanceOf[Ptr[CVaList]]
+      va.stack = grTop.asInstanceOf[Ptr[Size]]
+      va.grTop = grTop.asInstanceOf[Ptr[Size]]
+      va.vrTop = vrTop.asInstanceOf[Ptr[Size]]
+      va.grOffset = -64 // Constants copy pasted from Swift
+      va.vrOffset = -128
+      toRawPtr(va)
+    }
+    def sysVVaList(): RawPtr = {
       val resultHeader = z
         .alloc(fromRawUSize(Intrinsics.sizeOf[Header]))
         .asInstanceOf[Ptr[Header]]
@@ -194,6 +206,13 @@ object CVarArgList {
       resultHeader.overflowArgArea = resultStorage + registerSaveWords
       toRawPtr(resultHeader)
     }
+    // Cosmopolitan fat binaries pick the layout of the running architecture
+    val rawPtr =
+      if (isCosmopolitan) {
+        if (useAarch64Layout) aapcs64VaList() else sysVVaList()
+      } else if (isArm64) {
+        if (isApple) toRawPtr(storageStart) else aapcs64VaList()
+      } else sysVVaList()
     new CVarArgList(rawPtr)
   }
 

@@ -152,11 +152,18 @@ object Discover {
 
   private def clangInfo(clang: Path): ClangInfo = {
     val versionCommand = Seq(clang.abs, "--version")
-    val cmdString = versionCommand.mkString(" ")
     val processLines = Process(versionCommand)
       .lineStream_!(silentLogger())
       .toList
+    cosmopolitanInfo(clang, processLines)
+      .getOrElse(parseClangInfo(versionCommand, processLines))
+  }
 
+  private def parseClangInfo(
+      versionCommand: Seq[String],
+      processLines: List[String]
+  ): ClangInfo = {
+    val cmdString = versionCommand.mkString(" ")
     val (versionString, targetString) = processLines match {
       case version :: target :: _ => (version, target)
       case _                      =>
@@ -188,6 +195,39 @@ object Discover {
         )
     }
   }
+
+  /** Recognizes the Cosmopolitan toolchain wrapper (`cosmocc`, `cosmoc++`). Its
+   *  `--version` prints a GCC banner, while LLVM IR is compiled with the
+   *  bundled clang (`-mclang`), whose version is reported instead. The wrapper
+   *  always builds fat x86_64 + aarch64 binaries, so the triple names no arch.
+   */
+  private def cosmopolitanInfo(
+      wrapper: Path,
+      versionOutput: List[String]
+  ): Option[ClangInfo] =
+    if (!versionOutput.exists(_.contains("Cosmopolitan"))) None
+    else {
+      val bundledClang =
+        wrapper.toAbsolutePath.getParent.resolve("../libexec/clang").normalize
+      val bundled =
+        if (!Files.exists(bundledClang)) None
+        else
+          scala.util
+            .Try(clangInfo(bundledClang))
+            .toOption
+            .map(i => (i.majorVersion, i.fullVersion))
+      val (major, full) = bundled.getOrElse((19, "19"))
+      Some(
+        ClangInfo(
+          majorVersion = major,
+          fullVersion = full,
+          targetTriple = CosmopolitanTriple
+        )
+      )
+    }
+
+  /** Target triple used for fat Cosmopolitan (APE) binaries. */
+  private[scalanative] final val CosmopolitanTriple = "unknown-unknown-cosmo"
 
   /** Tests whether the clang compiler is greater or equal to the minumum
    *  version required.

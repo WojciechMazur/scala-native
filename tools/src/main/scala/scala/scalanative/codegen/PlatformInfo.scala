@@ -18,7 +18,9 @@ private[scalanative] case class PlatformInfo(
 }
 private[scalanative] object PlatformInfo {
   def apply(config: Config): PlatformInfo = PlatformInfo(
-    targetTriple = config.compilerConfig.targetTriple,
+    // The Cosmopolitan triple is not known to LLVM, cosmocc sets the target
+    targetTriple = config.compilerConfig.targetTriple
+      .filterNot(_ => config.targetsCosmopolitan),
     targetsWindows = config.targetsWindows,
     targetsAppleArm64 = config.targetsApple && config.targetsAarch64,
     is32Bit = config.compilerConfig.is32BitPlatform,

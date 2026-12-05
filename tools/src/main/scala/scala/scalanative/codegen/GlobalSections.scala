@@ -23,6 +23,9 @@ private[codegen] object GlobalSections {
     def llvmName(config: build.Config): String =
       if (config.targetsApple) s"__DATA,$machOName"
       else if (config.targetsWindows) s"$coffName$$M"
+      // ape.lds keeps and name-sorts .sort.data.* inside .data, orphan sections
+      // would break the PE layout; see staticSections.c for the markers
+      else if (config.targetsCosmopolitan) s".sort.data.$name.1"
       else name
   }
 

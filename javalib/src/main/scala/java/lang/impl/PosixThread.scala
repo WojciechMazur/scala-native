@@ -133,8 +133,13 @@ private[java] class PosixThread(
     val schedParam = stackalloc[sched_param]()
     val policy = stackalloc[CInt]()
     if (0 == pthread_getschedparam(handle, policy, schedParam)) {
-      schedParam.priority = priorityMapping(priority, !policy)
-      pthread_setschedparam(handle, !policy, schedParam)
+      val mapped = priorityMapping(priority, !policy)
+      // Priorities are hints: skip them when the OS reports no range for the
+      // policy, e.g. Cosmopolitan on macOS
+      if (mapped != UnsupportedPriority) {
+        schedParam.priority = mapped
+        pthread_setschedparam(handle, !policy, schedParam)
+      }
     }
   }
 
@@ -358,6 +363,8 @@ private[java] class PosixThread(
     fromRawPtr(classFieldRawPtr(this, "unparkGuard"))
   )
 
+  private final val UnsupportedPriority = Int.MinValue
+
   @inline private def priorityMapping(
       threadPriority: Int,
       schedulerPolicy: CInt
@@ -374,7 +381,7 @@ private[java] class PosixThread(
     errno = 0
     val minPriority = sched_get_priority_min(schedulerPolicy)
     val maxPriority = sched_get_priority_max(schedulerPolicy)
-    assert(errno == 0, "Failed to resolve priority range")
+    if (errno != 0) return UnsupportedPriority
 
     val priorityRange = maxPriority - minPriority
     val javaPriorityRange = Thread.MAX_PRIORITY - Thread.MIN_PRIORITY

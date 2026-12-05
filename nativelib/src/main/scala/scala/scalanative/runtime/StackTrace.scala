@@ -200,7 +200,8 @@ private[runtime] object StackTrace {
 
   @resolvedAtLinktime
   private def hasDebugInfo: Boolean =
-    (LinktimeInfo.isApple || LinktimeInfo.isLinux || LinktimeInfo.isWindows) &&
+    (LinktimeInfo.isApple || LinktimeInfo.isLinux || LinktimeInfo.isWindows ||
+      LinktimeInfo.isCosmopolitan) &&
       !LinktimeInfo.is32BitPlatform &&
       LinktimeInfo.sourceLevelDebuging.generateFunctionSourcePositions
 

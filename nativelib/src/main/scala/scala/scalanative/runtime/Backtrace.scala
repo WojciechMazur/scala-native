@@ -198,7 +198,14 @@ private[runtime] object Backtrace {
   private final val MZ_MAGIC = 0x5a4d
 
   private def processFile(): Option[DwarfInfo] = {
-    implicit val bf: BinaryFile = new BinaryFile(new File(ExecInfo.filename))
+    val filename =
+      if (!LinktimeInfo.isCosmopolitan) ExecInfo.filename
+      else {
+        val debugBinary = Platform.debugBinary()
+        if (debugBinary == null) ExecInfo.filename
+        else scala.scalanative.unsafe.fromCString(debugBinary)
+      }
+    implicit val bf: BinaryFile = new BinaryFile(new File(filename))
     val head = bf.position()
     val magic = bf.readInt()
     bf.seek(head)

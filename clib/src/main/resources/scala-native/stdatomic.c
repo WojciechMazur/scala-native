@@ -25,6 +25,7 @@ bool scalanative_atomic_compare_exchange_strong_bool(_Atomic(bool)* atm, bool* e
 bool scalanative_atomic_compare_exchange_strong_explicit_bool(_Atomic(bool)* atm, bool* expected, bool desired, memory_order onSucc, memory_order onFail) { return atomic_compare_exchange_strong_explicit(atm, expected, desired, onSucc, onFail);}
 bool scalanative_atomic_compare_exchange_weak_bool(_Atomic(bool)* atm, bool* expected, bool desired) { return atomic_compare_exchange_weak(atm, expected, desired);}
 bool scalanative_atomic_compare_exchange_weak_explicit_bool(_Atomic(bool)* atm, bool* expected, bool desired, memory_order onSucc, memory_order onFail) { return atomic_compare_exchange_weak_explicit(atm, expected, desired, onSucc, onFail);}
+#if defined(__clang__)
 bool scalanative_atomic_fetch_add_bool(_Atomic(bool)* atm, bool val) { return atomic_fetch_add(atm, val);}
 bool scalanative_atomic_fetch_add_explicit_bool(_Atomic(bool)* atm, bool val, memory_order memoryOrder) { return atomic_fetch_add_explicit(atm, val, memoryOrder);}
 bool scalanative_atomic_fetch_sub_bool(_Atomic(bool)* atm, bool val) { return atomic_fetch_sub(atm, val);}
@@ -35,6 +36,33 @@ bool scalanative_atomic_fetch_or_bool(_Atomic(bool)* atm, bool val) { return ato
 bool scalanative_atomic_fetch_or_explicit_bool(_Atomic(bool)* atm, bool val, memory_order memoryOrder) { return atomic_fetch_or_explicit(atm, val, memoryOrder);}
 bool scalanative_atomic_fetch_xor_bool(_Atomic(bool)* atm, bool val) { return atomic_fetch_xor(atm, val);}
 bool scalanative_atomic_fetch_xor_explicit_bool(_Atomic(bool)* atm, bool val, memory_order memoryOrder) { return atomic_fetch_xor_explicit(atm, val, memoryOrder);}
+#else
+// GCC rejects atomic arithmetic on _Bool: emulate with a CAS loop
+static bool scalanative_atomic_fetch_op_bool(_Atomic(bool)* atm, bool val, int op, memory_order order) {
+    bool old = atomic_load_explicit(atm, memory_order_relaxed), desired;
+    do {
+        switch (op) {
+        case 0: desired = (bool)(old + val); break;
+        case 1: desired = (bool)(old - val); break;
+        case 2: desired = (old & val); break;
+        case 3: desired = (old | val); break;
+        case 4: desired = (old ^ val); break;
+        default: desired = old;
+        }
+    } while (!atomic_compare_exchange_weak_explicit(atm, &old, desired, order, memory_order_relaxed));
+    return old;
+}
+bool scalanative_atomic_fetch_add_bool(_Atomic(bool)* atm, bool val) { return scalanative_atomic_fetch_op_bool(atm, val, 0, memory_order_seq_cst);}
+bool scalanative_atomic_fetch_add_explicit_bool(_Atomic(bool)* atm, bool val, memory_order memoryOrder) { return scalanative_atomic_fetch_op_bool(atm, val, 0, memoryOrder);}
+bool scalanative_atomic_fetch_sub_bool(_Atomic(bool)* atm, bool val) { return scalanative_atomic_fetch_op_bool(atm, val, 1, memory_order_seq_cst);}
+bool scalanative_atomic_fetch_sub_explicit_bool(_Atomic(bool)* atm, bool val, memory_order memoryOrder) { return scalanative_atomic_fetch_op_bool(atm, val, 1, memoryOrder);}
+bool scalanative_atomic_fetch_and_bool(_Atomic(bool)* atm, bool val) { return scalanative_atomic_fetch_op_bool(atm, val, 2, memory_order_seq_cst);}
+bool scalanative_atomic_fetch_and_explicit_bool(_Atomic(bool)* atm, bool val, memory_order memoryOrder) { return scalanative_atomic_fetch_op_bool(atm, val, 2, memoryOrder);}
+bool scalanative_atomic_fetch_or_bool(_Atomic(bool)* atm, bool val) { return scalanative_atomic_fetch_op_bool(atm, val, 3, memory_order_seq_cst);}
+bool scalanative_atomic_fetch_or_explicit_bool(_Atomic(bool)* atm, bool val, memory_order memoryOrder) { return scalanative_atomic_fetch_op_bool(atm, val, 3, memoryOrder);}
+bool scalanative_atomic_fetch_xor_bool(_Atomic(bool)* atm, bool val) { return scalanative_atomic_fetch_op_bool(atm, val, 4, memory_order_seq_cst);}
+bool scalanative_atomic_fetch_xor_explicit_bool(_Atomic(bool)* atm, bool val, memory_order memoryOrder) { return scalanative_atomic_fetch_op_bool(atm, val, 4, memoryOrder);}
+#endif
 
 void scalanative_atomic_init_byte(_Atomic(char)* atm, char init_value) { atomic_init(atm, init_value);}
 char scalanative_atomic_load_byte(_Atomic(char)* atm) { return atomic_load(atm);}

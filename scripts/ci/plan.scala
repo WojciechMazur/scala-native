@@ -69,7 +69,8 @@ val toolchainPaths = globs(
   "testing-compiler*/**",
   "scalalib/**",
   "scala3lib/**",
-  "project/**"
+  "project/**",
+  "scripts/ci/cosmopolitan/**"
 )
 val gcPaths = globs("nativelib/src/main/resources/scala-native/gc/**")
 val nativeRuntimePaths = globs("nativelib/src/main/resources/**")

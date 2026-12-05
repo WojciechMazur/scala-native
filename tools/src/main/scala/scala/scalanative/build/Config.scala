@@ -125,10 +125,33 @@ sealed trait Config {
   def clangPP: Path = compilerConfig.clangPP
 
   /** The options passed to LLVM's linker. */
-  def linkingOptions: Seq[String] = compilerConfig.linkingOptions
+  def linkingOptions: Seq[String] =
+    if (!targetsCosmopolitan) compilerConfig.linkingOptions
+    else
+      withoutHostDefaults(
+        compilerConfig.linkingOptions,
+        Discover.linkingOptions()
+      )
 
   /** The compilation options passed to LLVM. */
-  def compileOptions: Seq[String] = compilerConfig.compileOptions
+  def compileOptions: Seq[String] =
+    if (!targetsCosmopolitan) compilerConfig.compileOptions
+    else
+      withoutHostDefaults(
+        compilerConfig.compileOptions,
+        Discover.compileOptions()
+      )
+
+  /** cosmocc brings its own headers and libraries: drop the host defaults (e.g.
+   *  Homebrew include/lib dirs) and clang-only flags added by [[Discover]].
+   */
+  private def withoutHostDefaults(
+      options: Seq[String],
+      hostDefaults: Seq[String]
+  ): Seq[String] = {
+    val dropped = hostDefaults.toSet
+    options.filterNot(dropped.contains)
+  }
 
   /** Should stubs be linked? */
   def linkStubs: Boolean = compilerConfig.linkStubs
@@ -195,6 +218,13 @@ sealed trait Config {
     }
   }
 
+  /** Cosmopolitan libc (APE binaries via cosmocc): POSIX, OS chosen at runtime
+   */
+  private[scalanative] lazy val targetsCosmopolitan: Boolean =
+    compilerConfig.targetTriple.exists { customTriple =>
+      TargetTriple.parse(customTriple).os == TargetTriple.OS.Cosmo
+    }
+
   private[scalanative] lazy val targetsLinux: Boolean =
     compilerConfig.targetTriple.fold(Platform.isLinux) { customTriple =>
       Seq("linux").exists(customTriple.contains(_))
@@ -230,6 +260,10 @@ sealed trait Config {
    */
   private[scalanative] lazy val useTrapBasedGCYieldPoints =
     compilerConfig.gc match {
+      // Cosmopolitan: one IR serves both x86_64 and aarch64, while the aarch64
+      // trap trampoline needs arch-specific inline asm; poll conditionally.
+      case GC.Immix | GC.Commix | GC.Experimental if targetsCosmopolitan =>
+        false
       case GC.Immix | GC.Commix | GC.Experimental =>
         compilerConfig.multithreadingSupport && {
           /* GarbageCollectorConfig.trapBasedYieldPoints, else the

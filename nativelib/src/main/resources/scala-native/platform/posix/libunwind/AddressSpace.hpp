@@ -98,12 +98,19 @@ namespace libunwind {
 //   __eh_frame_hdr_start = SIZEOF(.eh_frame_hdr) > 0 ? ADDR(.eh_frame_hdr) : 0;
 //   __eh_frame_hdr_end = SIZEOF(.eh_frame_hdr) > 0 ? . : 0;
 
-extern char __eh_frame_start;
-extern char __eh_frame_end;
+// [scala-native] Weak, as in Cosmopolitan: ape.lds may define the .eh_frame_hdr
+// bounds as absolute 0, which a PC-relative reference cannot reach on aarch64
+#if defined(__COSMOPOLITAN__)
+#define _LIBUNWIND_EH_FRAME_SYMBOL __attribute__((__weak__))
+#else
+#define _LIBUNWIND_EH_FRAME_SYMBOL
+#endif
+extern char __eh_frame_start _LIBUNWIND_EH_FRAME_SYMBOL;
+extern char __eh_frame_end _LIBUNWIND_EH_FRAME_SYMBOL;
 
 #if defined(_LIBUNWIND_SUPPORT_DWARF_INDEX)
-extern char __eh_frame_hdr_start;
-extern char __eh_frame_hdr_end;
+extern char __eh_frame_hdr_start _LIBUNWIND_EH_FRAME_SYMBOL;
+extern char __eh_frame_hdr_end _LIBUNWIND_EH_FRAME_SYMBOL;
 #endif
 
 #elif defined(_LIBUNWIND_ARM_EHABI) && defined(_LIBUNWIND_IS_BAREMETAL)

@@ -51,7 +51,8 @@ int scalanative_o_nonblock() { return O_NONBLOCK; }
 
 int scalanative_o_sync() { return O_SYNC; }
 
-#ifdef O_DSYNC
+// Cosmopolitan: O_DSYNC is a runtime constant without a self-#define
+#if defined(O_DSYNC) || defined(__COSMOPOLITAN__)
 int scalanative_o_dsync() { return O_DSYNC; }
 #endif
 

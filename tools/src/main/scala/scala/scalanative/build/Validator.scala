@@ -18,8 +18,32 @@ private[build] object Validator {
     (validateMainClass(_))
       .andThen(validateClasspath)
       .andThen(validateWindowsTarget)
+      .andThen(validateCosmopolitanTarget)
       .andThen(validateCompileConfig)
       .apply(config)
+
+  /** The Cosmopolitan toolchain (cosmocc) is detected from its `--version`
+   *  output. Pin its target triple so that host-based platform defaults (e.g.
+   *  `targetsMac` on a macOS host) do not apply.
+   */
+  private def validateCosmopolitanTarget(config: Config): Config = {
+    val c = config.compilerConfig
+    c.targetTriple.map(TargetTriple.parse(_)) match {
+      case Some(t) if t.os == TargetTriple.OS.Cosmo && t.arch != "unknown" =>
+        // cosmocc only compiles LLVM IR in its fat (x86_64 + aarch64) mode
+        throw new BuildException(
+          s"Single-architecture Cosmopolitan builds ('${c.targetTriple.get}') are not supported yet, " +
+            s"use '${Discover.CosmopolitanTriple}' or no target triple to build a fat APE binary"
+        )
+      case _ => ()
+    }
+    if (c.targetTriple.isDefined || !Files.exists(c.clang)) config
+    else {
+      val detected = Discover.targetTriple(c)
+      if (TargetTriple.parse(detected).os != TargetTriple.OS.Cosmo) config
+      else config.withCompilerConfig(_.withTargetTriple(detected))
+    }
+  }
 
   private def validateWindowsTarget(config: Config): Config = {
     val c = config.compilerConfig

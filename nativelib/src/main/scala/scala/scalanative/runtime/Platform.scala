@@ -45,11 +45,11 @@ object Platform {
   @name("scalanative_page_size")
   def pageSize: Int = extern
 
-  /** Executable holding the debug info, if it is not the running one */
   /** Architecture of the running code, not of the link-time target */
   @name("scalanative_platform_is_aarch64")
   def isAarch64(): Boolean = extern
 
+  /** Executable holding the debug info, if it is not the running one */
   @name("scalanative_platform_debug_binary")
   def debugBinary(): CString = extern
 }

@@ -93,6 +93,22 @@ size_t scalanative_GC_get_max_heapsize() {
 
 size_t scalanative_GC_get_used_heapsize() { return Heap_getMemoryUsed(&heap); }
 
+// The same as the used heap size, which counts the whole heap
+size_t scalanative_GC_get_total_heapsize() { return Heap_getMemoryUsed(&heap); }
+
+// Only the free blocks, the free lines of recycled blocks are counted at the
+// end of a collection and not when they are allocated into. Commix does not
+// count the single blocks it hands out and rebuilds the count while it
+// sweeps, so its value is approximate until the next collection.
+size_t scalanative_GC_get_free_heapsize() {
+    size_t total = Heap_getMemoryUsed(&heap);
+    size_t free = (size_t)atomic_load(&blockAllocator.freeBlockCount) *
+                  SPACE_USED_PER_BLOCK;
+    return free < total ? free : total;
+}
+
+size_t scalanative_GC_get_heap_limit() { return heap.maxHeapSize; }
+
 size_t scalanative_GC_stats_collection_total() {
     return jmx_stats_get_collection_total();
 }
@@ -127,6 +143,15 @@ static void ProxyThreadCleanup(void *unused) {
     if (currentMutatorThread != NULL)
         MutatorThread_delete(currentMutatorThread);
 }
+#ifdef __GLIBC__
+// glibc's pthread_cleanup_push requires __gcc_personality_v0 with -fexceptions
+static pthread_once_t proxyThreadKeyOnce = PTHREAD_ONCE_INIT;
+static pthread_key_t proxyThreadKey;
+static void ProxyThreadKey_init(void) {
+    if (pthread_key_create(&proxyThreadKey, ProxyThreadCleanup) != 0)
+        abort();
+}
+#endif
 #endif
 
 #ifdef _WIN32
@@ -147,9 +172,19 @@ static ThreadRoutineReturnType ProxyThreadStartRoutine(void *args) {
     originalFn(originalArgs);
     MutatorThread_delete(currentMutatorThread);
 #else
+#ifdef __GLIBC__
+    pthread_once(&proxyThreadKeyOnce, ProxyThreadKey_init);
+    // Destructors run only for non-NULL values
+    if (pthread_setspecific(proxyThreadKey, &proxyThreadKey) != 0)
+        abort();
+    originalFn(originalArgs);
+    pthread_setspecific(proxyThreadKey, NULL);
+    ProxyThreadCleanup(NULL);
+#else
     pthread_cleanup_push(ProxyThreadCleanup, NULL);
     originalFn(originalArgs);
     pthread_cleanup_pop(1);
+#endif
 #endif
     return (ThreadRoutineReturnType)0;
 }

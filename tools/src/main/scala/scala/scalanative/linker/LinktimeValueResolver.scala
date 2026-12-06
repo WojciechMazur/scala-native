@@ -30,7 +30,6 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
         conf.gc == GC.Boehm
       },
       s"$linktimeInfo.is32BitPlatform" -> conf.is32BitPlatform,
-      s"$linktimeInfo.keepsFramePointers" -> config.keepsFramePointers,
       s"$linktimeInfo.enabledSanitizer" -> conf.sanitizer
         .map(_.name)
         .getOrElse(""),

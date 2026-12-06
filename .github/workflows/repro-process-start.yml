@@ -1,0 +1,78 @@
+name: Repro concurrent process start
+# Fork-only reproducer for ProcessTest.concurrentStartDoesNotLeakPipesToOtherChildren.
+# Runs the sandbox program (sandbox/src/main/scala/Test.scala) on the failing targets.
+on:
+  push:
+    branches: ["repro/process-start-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  multiarch:
+    name: Multiarch ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [linux-x86, linux-armv7a, linux-riscv64, linux-armv6]
+        include:
+          - arch: linux-armv7a
+            native-flags: -march=armv7-a -mfpu=neon -mfloat-abi=hard
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+          native-toolchain: false
+      - name: Prepare native config
+        shell: bash
+        run: |
+          SetConfigTemplate=$(cat << EOM
+            nativeConfig ~= { prev =>
+              val crossRoot = sys.env("CROSS_ROOT");
+              val crossTriple = sys.env("CROSS_TRIPLE");
+              val archFlags = "${{ matrix.native-flags }}".split(' ').filter(_.nonEmpty).toList;
+              val sysRoot: List[String] = List(
+                  s"--sysroot=\${crossRoot}/\${crossTriple}/sysroot",
+                  s"--gcc-toolchain=\${crossRoot}"
+                ) ++ archFlags;
+              prev
+                .withTargetTriple(crossTriple)
+                .withCompileOptions(sysRoot)
+                .withLinkingOptions(sysRoot ++ List("-latomic"))
+            }
+          EOM
+          )
+          echo set-native-config=${SetConfigTemplate} >> $GITHUB_ENV
+      # With a shebang: the shell fallback cannot be detected in emulated runs
+      - name: Create script
+        run: |
+          cp repro/process/ProcStart.scala sandbox/src/main/scala/Test.scala
+          printf '#!/bin/sh\necho hello\n' > sandbox/hello2.sh
+          chmod +x sandbox/hello2.sh
+      - name: Run reproducer
+        env:
+          TEST_COMMAND: >
+            set sandbox.forBinaryVersion("3")/${{env.set-native-config}};
+            sandbox3/run sandbox/hello2.sh 8 6 10 60
+        run: ./ci-docker/run-test-gha.sh "scala-native-testing:${{ matrix.arch }}"
+
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - name: Setup git config
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/windows-setup-env
+        with:
+          scala-version: "3"
+      - name: Use reproducer as the sandbox program
+        shell: cmd
+        run: copy /Y repro\process\ProcStart.scala sandbox\src\main\scala\Test.scala
+      - name: Run reproducer
+        shell: cmd
+        run: sbt --server "sandbox3/run unit-tests\shared\src\test\resources\process\windows\hello.bat 8 6 200 60"

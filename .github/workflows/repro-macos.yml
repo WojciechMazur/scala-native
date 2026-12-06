@@ -1,0 +1,27 @@
+name: Repro macOS ProcessTest
+# Fork-only: the real ProcessTest on macOS, where process starts are serialized.
+on:
+  push:
+    branches: ["repro/macos-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  process-test:
+    name: ProcessTest macOS
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/macos-setup-env
+        with:
+          scala-version: "3"
+      - name: Run ProcessTest five times
+        run: >
+          sbt
+          "tests3/testOnly org.scalanative.testsuite.javalib.lang.ProcessTest"
+          "tests3/testOnly org.scalanative.testsuite.javalib.lang.ProcessTest"
+          "tests3/testOnly org.scalanative.testsuite.javalib.lang.ProcessTest"
+          "tests3/testOnly org.scalanative.testsuite.javalib.lang.ProcessTest"
+          "tests3/testOnly org.scalanative.testsuite.javalib.lang.ProcessTest"

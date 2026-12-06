@@ -1,0 +1,53 @@
+name: Repro full multiarch tests
+# Fork-only: the whole unit test suite on the targets that failed in the nightly.
+on:
+  push:
+    branches: ["repro/full-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [linux-x86, linux-armv7a, linux-riscv64, linux-armv6]
+        include:
+          - arch: linux-armv7a
+            native-flags: -march=armv7-a -mfpu=neon -mfloat-abi=hard
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+          native-toolchain: false
+      - name: Prepare native config
+        shell: bash
+        run: |
+          SetConfigTemplate=$(cat << EOM
+            nativeConfig ~= { prev =>
+              val crossRoot = sys.env("CROSS_ROOT");
+              val crossTriple = sys.env("CROSS_TRIPLE");
+              val archFlags = "${{ matrix.native-flags }}".split(' ').filter(_.nonEmpty).toList;
+              val sysRoot: List[String] = List(
+                  s"--sysroot=\${crossRoot}/\${crossTriple}/sysroot",
+                  s"--gcc-toolchain=\${crossRoot}"
+                ) ++ archFlags;
+              prev
+                .withTargetTriple(crossTriple)
+                .withCompileOptions(sysRoot)
+                .withLinkingOptions(sysRoot ++ List("-latomic"))
+            }
+          EOM
+          )
+          echo set-native-config=${SetConfigTemplate} >> $GITHUB_ENV
+      - name: Run tests
+        env:
+          TEST_COMMAND: >
+            set tests.forBinaryVersion("3")/${{env.set-native-config}};
+            tests3/test
+        run: ./ci-docker/run-test-gha.sh "scala-native-testing:${{ matrix.arch }}"

@@ -1,0 +1,29 @@
+name: x86_64 frame pointer cost
+on:
+  push:
+    branches: ["claude/x86-general-*"]
+jobs:
+  measure:
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-26-intel]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+      - if: runner.os == 'macOS'
+        uses: ./.github/actions/macos-setup-env
+        with:
+          scala-version: "3"
+      - run: .github/x86-unwind-bench/general.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: general-${{ matrix.runner }}
+          path: ${{ runner.temp }}/x86-results/*

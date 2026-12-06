@@ -85,10 +85,24 @@ static inline int isOwnCode(uintptr_t pc) {
     return pc >= start && pc < ownTextEnd;
 }
 
+/* The frames below the thread's first own frame (glibc's thread start or
+ * __libc_start_main) do not change while the thread lives: they are unwound
+ * once and copied afterwards. Only a tail without own frames is kept, which
+ * leaves callbacks through foreign code, e.g. qsort, to libunwind. */
+#define MAX_TAIL 16
+static SN_ThreadLocal uintptr_t *tailRecord, tailPc, tailCallerFp;
+static SN_ThreadLocal int tailCount;
+static SN_ThreadLocal uintptr_t tail[MAX_TAIL];
+
 /* Continues with libunwind from the frame whose return address `pc` is stored
  * in `record`. Returns the new count, or -1 when libunwind cannot start. */
 static __attribute__((noinline)) int
 handOffToLibunwind(uintptr_t *record, uintptr_t pc, int count) {
+    if (record == tailRecord && pc == tailPc && record[0] == tailCallerFp) {
+        for (int i = 0; i < tailCount && count < MAX_FRAMES; i++)
+            frames[count++] = tail[i];
+        return count;
+    }
     unw_context_t context;
     unw_cursor_t cursor;
     if (unw_getcontext(&context) < 0 || unw_init_local(&cursor, &context) < 0)
@@ -101,10 +115,26 @@ handOffToLibunwind(uintptr_t *record, uintptr_t pc, int count) {
     // pc - 1: the call, as unw_step looks up return addresses
     if (unw_set_reg(&cursor, UNW_REG_IP, (unw_word_t)(pc - 1)) < 0)
         return -1;
-    while (count < MAX_FRAMES && unw_step(&cursor) > 0) {
+    int start = count, foreignOnly = 1, ended = 0;
+    while (count < MAX_FRAMES) {
+        if (unw_step(&cursor) <= 0) {
+            ended = 1;
+            break;
+        }
         unw_word_t ip;
-        if (unw_get_reg(&cursor, UNW_REG_IP, &ip) == 0)
+        if (unw_get_reg(&cursor, UNW_REG_IP, &ip) == 0) {
             frames[count++] = ip;
+            if (isOwnCode(ip))
+                foreignOnly = 0;
+        }
+    }
+    if (ended && foreignOnly && count - start <= MAX_TAIL) {
+        tailCount = count - start;
+        for (int i = 0; i < tailCount; i++)
+            tail[i] = frames[start + i];
+        tailPc = pc;
+        tailCallerFp = record[0];
+        tailRecord = record;
     }
     return count;
 }

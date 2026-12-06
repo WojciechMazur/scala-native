@@ -4,7 +4,9 @@ set -uo pipefail
 OS=$(uname -s)
 OUT=${RUNNER_TEMP:-/tmp}/x86-results
 mkdir -p "$OUT"
-SBT="sbt -J-Xmx3g"
+# --server: no thin client, whose long-lived server would keep the first
+# environment (SCALANATIVE_FRAME_POINTERS) for later builds
+SBT="sbt --server -J-Xmx3g"
 LU=nativelib/src/main/resources/scala-native/platform/posix/libunwind
 
 echo "::group::C microbenchmark"
@@ -22,9 +24,8 @@ echo "::endgroup::"
 for FP in 0 1; do
   echo "::group::sandbox FP=$FP"
   export SCALANATIVE_FRAME_POINTERS=$FP
-  $SBT 'set sandbox.forBinaryVersion("3")/nativeConfig ~= (_.withMode(scala.scalanative.build.Mode.releaseFast).withMultithreading(true))' sandbox3/clean sandbox3/nativeLink 2>&1 | tail -3
-  BIN=$(ls -t target/out/native0.5/scala-3*/sandbox/sandbox 2>/dev/null | head -1)
-  [[ -z $BIN ]] && BIN=$(find target -name sandbox -type f -perm -u+x | head -1)
+  $SBT 'set sandbox.forBinaryVersion("3")/nativeConfig ~= (_.withMode(scala.scalanative.build.Mode.releaseFast).withMultithreading(true))' sandbox3/clean sandbox3/nativeLink 2>&1 | tee "$OUT/link-fp$FP.txt" | grep -E 'error|Linking|Total|success'
+  BIN=$(find target/out -path '*sandbox*' -name sandbox -type f | head -1)
   cp "$BIN" "$OUT/sandbox-fp$FP"
   ls -l "$BIN" | tee -a "$OUT/size.txt"
   size "$BIN" 2>/dev/null | tee -a "$OUT/size.txt"
@@ -40,13 +41,13 @@ echo "::endgroup::"
 
 echo "::group::unit tests FP=1"
 export SCALANATIVE_FRAME_POINTERS=1 SCALANATIVE_MODE=release-fast
-$SBT 'tests3/testOnly *FramePointerWalkTest *StackOverflowTest *StackOverflowExceptionHandlingTest *ThrowableTest *StackTrace* *ExceptionTest* *VirtualThread*' 2>&1 | grep -E "Test run|Failed|failed|error|Passed|crash|signal" | tee "$OUT/tests-fp1.txt"
+$SBT 'tests3/testOnly *FramePointerWalkTest *StackOverflowTest *StackOverflowExceptionHandlingTest *ThrowableTest *StackTrace* *ExceptionTest* *VirtualThread*' 2>&1 | grep -E "Test run|Failed|failed|error|Passed|passed|crash|signal|AssumptionViolated" | tee "$OUT/tests-fp1.txt"
 echo "::endgroup::"
 
 echo "::group::benchmarks Exceptions"
 for FP in 0 1; do
   export SCALANATIVE_FRAME_POINTERS=$FP
   echo "FP=$FP"
-  $SBT 'benchmarks/clean' 'benchmarks/run Exceptions.(create|withStackTrace) -wi 3 -i 5 -f 1' 2>&1 | grep -E "Benchmark|Exceptions\." | tee -a "$OUT/jmh.txt"
+  $SBT 'benchmarks/clean' 'benchmarks/run Exceptions -wi 3 -i 5 -f 1' 2>&1 | grep -E "Benchmark|Exceptions\." | tee -a "$OUT/jmh.txt"
 done
 echo "::endgroup::"

@@ -3,9 +3,12 @@ import scala.scalanative.runtime.Probe
 import scala.scalanative.unsafe._
 
 object Test {
-  @noinline def stackoverflow(): Int = 1 + stackoverflow()
+  // nooptimize: LLVM turns 1 + f() into a loop otherwise
+  @noinline @scala.scalanative.annotation.nooptimize
+  def stackoverflow(): Int = 1 + stackoverflow()
 
-  @noinline def soPrint(ps: java.io.PrintStream): Int = {
+  @noinline @scala.scalanative.annotation.nooptimize
+  def soPrint(ps: java.io.PrintStream): Int = {
     ps.println("."); 1 + soPrint(ps)
   }
 

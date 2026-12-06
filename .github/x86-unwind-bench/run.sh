@@ -7,6 +7,7 @@ mkdir -p "$OUT"
 # --server: no thin client, whose long-lived server would keep the first
 # environment (SCALANATIVE_FRAME_POINTERS) for later builds
 SBT="sbt --server -J-Xmx3g"
+command -v timeout >/dev/null || timeout() { local t=$1; shift; perl -e 'alarm shift; exec @ARGV' "$t" "$@"; }
 LU=nativelib/src/main/resources/scala-native/platform/posix/libunwind
 
 echo "::group::C microbenchmark"
@@ -29,14 +30,14 @@ for FP in 0 1; do
   cp "$BIN" "$OUT/sandbox-fp$FP"
   ls -l "$BIN" | tee -a "$OUT/size.txt"
   size "$BIN" 2>/dev/null | tee -a "$OUT/size.txt"
-  "$BIN" trace 2>&1 | tee "$OUT/trace-fp$FP.txt"
-  "$BIN" so 2>&1 | tee "$OUT/so-fp$FP.txt"; echo "so exit=$?" | tee -a "$OUT/so-fp$FP.txt"
-  for r in 1 2 3; do "$BIN" bench; done 2>&1 | tee "$OUT/bench-fp$FP.txt"
+  timeout 120 "$BIN" trace 2>&1 | tee "$OUT/trace-fp$FP.txt"
+  timeout 300 "$BIN" so 2>&1 | tee "$OUT/so-fp$FP.txt"; echo "so exit=$?" | tee -a "$OUT/so-fp$FP.txt"
+  for r in 1 2 3; do timeout 300 "$BIN" bench; done 2>&1 | tee "$OUT/bench-fp$FP.txt"
   echo "::endgroup::"
 done
 
 echo "::group::interleaved bench"
-for r in 1 2 3; do for FP in 0 1; do echo "FP=$FP"; "$OUT/sandbox-fp$FP" bench; done; done 2>&1 | tee "$OUT/bench-interleaved.txt"
+for r in 1 2 3; do for FP in 0 1; do echo "FP=$FP"; timeout 300 "$OUT/sandbox-fp$FP" bench; done; done 2>&1 | tee "$OUT/bench-interleaved.txt"
 echo "::endgroup::"
 
 echo "::group::unit tests FP=1"

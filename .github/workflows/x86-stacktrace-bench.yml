@@ -1,0 +1,32 @@
+name: x86_64 stack trace prototype
+on:
+  push:
+    branches: ["claude/x86-stacktrace-*"]
+jobs:
+  measure:
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-26-intel]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+      - if: runner.os == 'Linux'
+        run: sudo apt-get install -y linux-tools-common linux-tools-$(uname -r) || true
+      - if: runner.os == 'macOS'
+        uses: ./.github/actions/macos-setup-env
+        with:
+          scala-version: "3"
+      - run: uname -a; clang --version; sysctl -n machdep.cpu.brand_string 2>/dev/null || grep -m1 "model name" /proc/cpuinfo
+      - run: .github/x86-unwind-bench/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.runner }}
+          path: ${{ runner.temp }}/x86-results/*.txt

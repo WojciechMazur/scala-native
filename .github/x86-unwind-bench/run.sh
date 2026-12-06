@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Prototype measurements on real x86_64 hardware (Linux, Intel macOS).
+set -uo pipefail
+OS=$(uname -s)
+OUT=${RUNNER_TEMP:-/tmp}/x86-results
+mkdir -p "$OUT"
+SBT="sbt -J-Xmx3g"
+LU=nativelib/src/main/resources/scala-native/platform/posix/libunwind
+
+echo "::group::C microbenchmark"
+( cd .github/x86-unwind-bench && cp -r ../../$LU ./libunwind &&
+  ./build.sh clang clang++ -fomit-frame-pointer ./bench-nofp &&
+  ./build.sh clang clang++ -fno-omit-frame-pointer ./bench-fp &&
+  echo "--- harness without frame pointers"; ./bench-nofp 3;
+  echo "--- harness with frame pointers"; ./bench-fp ) 2>&1 | grep -v warning | tee "$OUT/cbench.txt"
+if [[ $OS == Linux ]] && command -v perf >/dev/null; then
+  ( cd .github/x86-unwind-bench && sudo perf record -q -g -o /tmp/p.data ./bench-nofp 1 >/dev/null 2>&1 &&
+    sudo perf report -i /tmp/p.data --no-children --stdio --percent-limit 1.5 -g none 2>/dev/null | grep -v '^#' | grep -v '^$' | cut -c1-200 | head -30 ) | tee "$OUT/cperf.txt"
+fi
+echo "::endgroup::"
+
+for FP in 0 1; do
+  echo "::group::sandbox FP=$FP"
+  export SCALANATIVE_FRAME_POINTERS=$FP
+  $SBT 'set sandbox.forBinaryVersion("3")/nativeConfig ~= (_.withMode(scala.scalanative.build.Mode.releaseFast).withMultithreading(true))' sandbox3/clean sandbox3/nativeLink 2>&1 | tail -3
+  BIN=$(ls -t target/out/native0.5/scala-3*/sandbox/sandbox 2>/dev/null | head -1)
+  [[ -z $BIN ]] && BIN=$(find target -name sandbox -type f -perm -u+x | head -1)
+  cp "$BIN" "$OUT/sandbox-fp$FP"
+  ls -l "$BIN" | tee -a "$OUT/size.txt"
+  size "$BIN" 2>/dev/null | tee -a "$OUT/size.txt"
+  "$BIN" trace 2>&1 | tee "$OUT/trace-fp$FP.txt"
+  "$BIN" so 2>&1 | tee "$OUT/so-fp$FP.txt"; echo "so exit=$?" | tee -a "$OUT/so-fp$FP.txt"
+  for r in 1 2 3; do "$BIN" bench; done 2>&1 | tee "$OUT/bench-fp$FP.txt"
+  echo "::endgroup::"
+done
+
+echo "::group::interleaved bench"
+for r in 1 2 3; do for FP in 0 1; do echo "FP=$FP"; "$OUT/sandbox-fp$FP" bench; done; done 2>&1 | tee "$OUT/bench-interleaved.txt"
+echo "::endgroup::"
+
+echo "::group::unit tests FP=1"
+export SCALANATIVE_FRAME_POINTERS=1 SCALANATIVE_MODE=release-fast
+$SBT 'tests3/testOnly *FramePointerWalkTest *StackOverflowTest *StackOverflowExceptionHandlingTest *ThrowableTest *StackTrace* *ExceptionTest* *VirtualThread*' 2>&1 | grep -E "Test run|Failed|failed|error|Passed|crash|signal" | tee "$OUT/tests-fp1.txt"
+echo "::endgroup::"
+
+echo "::group::benchmarks Exceptions"
+for FP in 0 1; do
+  export SCALANATIVE_FRAME_POINTERS=$FP
+  echo "FP=$FP"
+  $SBT 'benchmarks/clean' 'benchmarks/run Exceptions.(create|withStackTrace) -wi 3 -i 5 -f 1' 2>&1 | grep -E "Benchmark|Exceptions\." | tee -a "$OUT/jmh.txt"
+done
+echo "::endgroup::"

@@ -221,6 +221,16 @@ sealed trait Config {
       case _                                                        => false
     }
 
+  // Prototype: SCALANATIVE_FRAME_POINTERS=0 turns the walk off, =1 adds x86_64
+  private lazy val framePointerArch: Boolean =
+    sys.env.get("SCALANATIVE_FRAME_POINTERS") match {
+      case Some("0") => false
+      case Some("1") =>
+        targetsAarch64 ||
+          compilerConfig.configuredOrDetectedTriple.arch == TargetTriple.Arch.x86_64
+      case _ => targetsAarch64
+    }
+
   /** Generated code and the runtime keep frame pointers, and stack traces walk
    *  them. Compact unwind info on Apple needs them too. Not on x86_64, where a
    *  stack overflow faults on the frame pointer push. Not when multi-shot
@@ -230,7 +240,7 @@ sealed trait Config {
   private[scalanative] def keepsFramePointers(
       analysis: scala.scalanative.linker.ReachabilityAnalysis.Result
   ): Boolean =
-    targetsAarch64 && !targetsWindows && !compilerConfig.is32BitPlatform &&
+    framePointerArch && !targetsWindows && !compilerConfig.is32BitPlatform &&
       !analysis.preprocessorDefinitions.exists(
         _.name == "__SCALANATIVE_DELIMCC_MULTISHOT"
       )

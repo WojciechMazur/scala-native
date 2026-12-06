@@ -1,0 +1,104 @@
+name: Repro nightly failures
+# Fork-only: reproducers for the shutdown signal loss on macOS and runs of the
+# real ProcessTest on the targets that failed in the nightly.
+on:
+  push:
+    branches: ["repro/nightly-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  shutdown-macos:
+    name: Shutdown macOS
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/macos-setup-env
+        with:
+          scala-version: "3"
+      - name: Build amplified and real ThreadsJoin
+        run: |
+          cp repro/shutdown/ThreadsJoinBusy.scala sandbox/src/main/scala/Test.scala
+          sbt "sandbox3/nativeLink"
+          cp target/out/native0.5/scala-3*/sandbox/sandbox "$RUNNER_TEMP/threadsjoin-busy"
+          cp scripted-tests/platform-specific/shutdown/variants/ThreadsJoin.scala sandbox/src/main/scala/Test.scala
+          sbt "sandbox3/nativeLink"
+          cp target/out/native0.5/scala-3*/sandbox/sandbox "$RUNNER_TEMP/threadsjoin"
+          git checkout sandbox/src/main/scala/Test.scala
+      - name: Amplified ThreadsJoin loop
+        run: python3 repro/shutdown/shutdown_loop.py "$RUNNER_TEMP/threadsjoin-busy" 240 8 5.0 --sleep=0
+      - name: Real ThreadsJoin loop
+        if: always()
+        run: python3 repro/shutdown/shutdown_loop.py "$RUNNER_TEMP/threadsjoin" 800 4 1.0
+      - name: Scripted shutdown test
+        if: always()
+        run: sbt "test-scripted 3 platform-specific/shutdown"
+
+  process-test-multiarch:
+    name: ProcessTest ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [linux-x86, linux-armv7a]
+        include:
+          - arch: linux-armv7a
+            native-flags: -march=armv7-a -mfpu=neon -mfloat-abi=hard
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+          native-toolchain: false
+      - name: Prepare native config
+        shell: bash
+        run: |
+          SetConfigTemplate=$(cat << EOM
+            nativeConfig ~= { prev =>
+              val crossRoot = sys.env("CROSS_ROOT");
+              val crossTriple = sys.env("CROSS_TRIPLE");
+              val archFlags = "${{ matrix.native-flags }}".split(' ').filter(_.nonEmpty).toList;
+              val sysRoot: List[String] = List(
+                  s"--sysroot=\${crossRoot}/\${crossTriple}/sysroot",
+                  s"--gcc-toolchain=\${crossRoot}"
+                ) ++ archFlags;
+              prev
+                .withTargetTriple(crossTriple)
+                .withCompileOptions(sysRoot)
+                .withLinkingOptions(sysRoot ++ List("-latomic"))
+            }
+          EOM
+          )
+          echo set-native-config=${SetConfigTemplate} >> $GITHUB_ENV
+      - name: Run ProcessTest three times
+        env:
+          TEST_COMMAND: >
+            set tests.forBinaryVersion("3")/${{env.set-native-config}};
+            tests3/testOnly org.scalanative.testsuite.javalib.lang.ProcessTest;
+            tests3/testOnly org.scalanative.testsuite.javalib.lang.ProcessTest;
+            tests3/testOnly org.scalanative.testsuite.javalib.lang.ProcessTest
+        run: ./ci-docker/run-test-gha.sh "scala-native-testing:${{ matrix.arch }}"
+
+  process-test-windows:
+    name: ProcessTest Windows
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - name: Setup git config
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/windows-setup-env
+        with:
+          scala-version: "3"
+      - name: Run ProcessTest five times
+        shell: cmd
+        run: >
+          sbt --server
+          "tests3/testOnly org.scalanative.testsuite.javalib.lang.ProcessTest"
+          "tests3/testOnly org.scalanative.testsuite.javalib.lang.ProcessTest"
+          "tests3/testOnly org.scalanative.testsuite.javalib.lang.ProcessTest"
+          "tests3/testOnly org.scalanative.testsuite.javalib.lang.ProcessTest"
+          "tests3/testOnly org.scalanative.testsuite.javalib.lang.ProcessTest"

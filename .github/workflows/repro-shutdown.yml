@@ -1,0 +1,31 @@
+name: Repro macOS shutdown
+# Fork-only: loops the unmodified ThreadsJoin variant of the shutdown scripted
+# test and samples the stacks of a process that does not exit in time.
+on:
+  push:
+    branches: ["repro/shutdown-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  shutdown-loop:
+    name: ThreadsJoin loop ${{ matrix.shard }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/macos-setup-env
+        with:
+          scala-version: "3"
+      - name: Build ThreadsJoin
+        run: |
+          cp scripted-tests/platform-specific/shutdown/variants/ThreadsJoin.scala sandbox/src/main/scala/Test.scala
+          sbt "sandbox3/nativeLink"
+          cp target/out/native0.5/scala-3*/sandbox/sandbox "$RUNNER_TEMP/threadsjoin"
+      - name: ThreadsJoin loop
+        run: python3 repro/shutdown/shutdown_loop.py "$RUNNER_TEMP/threadsjoin" 1400 4 1.0

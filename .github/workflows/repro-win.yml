@@ -1,0 +1,27 @@
+name: Repro Windows process start
+# Fork-only: long run of the concurrent process start reproducer on Windows.
+on:
+  push:
+    branches: ["repro/win-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - name: Setup git config
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/windows-setup-env
+        with:
+          scala-version: "3"
+      - name: Use reproducer as the sandbox program
+        shell: cmd
+        run: copy /Y repro\process\ProcStart.scala sandbox\src\main\scala\Test.scala
+      - name: Run reproducer
+        shell: cmd
+        run: sbt --server "sandbox3/run unit-tests\shared\src\test\resources\process\windows\hello.bat 8 6 2000 60"

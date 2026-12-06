@@ -1,0 +1,40 @@
+name: Repro LLVM 20 crash
+# Fork-only: the "Linux / LLVM 20" job of run-tests-linux.yml
+on:
+  push:
+    branches: ["repro/llvm20-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  llvm:
+    name: LLVM ${{ matrix.llvm }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        llvm: [20]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+          llvm-version: ${{ matrix.llvm }}
+      - name: Run tests
+        env:
+          SCALANATIVE_MODE: release-fast
+          SCALANATIVE_LTO: thin
+        run: sbt "test-runtime-native 3"
+      - name: Keep generated IR
+        if: failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/ir"
+          grep -rl "PtrBoxingTestD12ptr\$lzyINIT1" target/out/native0.5/scala-3*/tests/native-test/generated/*.ll | head -3 | xargs -I{} cp {} "$RUNNER_TEMP/ir/" || true
+          ls -la "$RUNNER_TEMP/ir"
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: crashing-ir-${{ github.ref_name == 'repro/llvm20-main' && 'main' || 'head' }}
+          path: ${{ runner.temp }}/ir

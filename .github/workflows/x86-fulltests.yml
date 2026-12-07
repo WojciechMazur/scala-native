@@ -1,0 +1,28 @@
+name: x86_64 frame pointers full runtime tests
+on:
+  push:
+    branches: ["claude/x86-fulltests-*"]
+jobs:
+  tests:
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-26-intel]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+      - if: runner.os == 'macOS'
+        uses: ./.github/actions/macos-setup-env
+        with:
+          scala-version: "3"
+      - name: Runtime tests with frame pointers
+        env:
+          SCALANATIVE_FRAME_POINTERS: "1"
+          SCALANATIVE_MODE: release-fast
+        run: sbt --server "test-runtime-native 3"

@@ -1,6 +1,7 @@
 name: Repro Windows x64 access violation
-# Probe: hardware exception taken near the committed limit of a virtual
-# thread stack (single PAGE_GUARD page) vs a platform thread stack.
+# tests-test.exe dies silently with 0xC0000005 in about 9% of upstream
+# "Windows / Runtime x64 (3, release-fast)" jobs. The cause seems fixed per
+# job, so each job is one sample: link once, run the suite once.
 on:
   push:
     branches: ["repro/windows-av-*"]
@@ -10,65 +11,105 @@ permissions:
   contents: read
 
 jobs:
-  probe:
-    name: Probe ${{ matrix.arch }} ${{ matrix.shard }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+  stress:
+    name: Stress ${{ matrix.shard }}
+    runs-on: windows-2025
+    timeout-minutes: 60
     env:
-      VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.arch }}-windows
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-windows
       SCALANATIVE_MODE: release-fast
+      SCALANATIVE_TEST_PREFETCH_DEBUG_INFO: "1"
+      DUMP_DIR: D:\dumps
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { arch: x64, os: windows-2025, shard: 1 }
-          - { arch: x64, os: windows-2025, shard: 2 }
-          - { arch: x64, os: windows-2025, shard: 3 }
-          - { arch: x64, os: windows-2025, shard: 4 }
-          - { arch: x64, os: windows-2025, shard: 5 }
-          - { arch: x64, os: windows-2025, shard: 6 }
-          - { arch: x64, os: windows-2025, shard: 7 }
-          - { arch: x64, os: windows-2025, shard: 8 }
-          - { arch: arm64, os: windows-11-arm, shard: 1 }
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
     steps:
       - name: Setup git config
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: ./.github/actions/windows-setup-env
-        if: matrix.arch == 'x64'
         with:
           scala-version: "3"
-      - uses: ./.github/actions/windows-arm-setup-env
-        if: matrix.arch == 'arm64'
-        with:
-          scala-version: "3"
-      - name: Machine info
+      - name: Machine info, crash dumps and control crash
         shell: pwsh
-        run: Get-CimInstance Win32_Processor | Format-List Name,NumberOfCores,NumberOfLogicalProcessors
-      - name: Link probe
+        run: |
+          Get-CimInstance Win32_Processor | Format-List Name,NumberOfCores,NumberOfLogicalProcessors
+          New-Item -ItemType Directory -Force $env:DUMP_DIR | Out-Null
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\tests-test.exe'
+          New-Item -Force $key | Out-Null
+          Set-ItemProperty $key DumpFolder $env:DUMP_DIR -Type ExpandString
+          Set-ItemProperty $key DumpType 2 -Type DWord
+          Set-ItemProperty $key DumpCount 10 -Type DWord
+          Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting' DontShowUI 1 -Type DWord
+          # Control: does a plain null dereference named tests-test.exe leave a dump?
+          New-Item -ItemType Directory -Force ctl | Out-Null
+          'int main(void){ volatile int *p = 0; return *p; }' | Set-Content ctl\crash.c
+          & "$env:LLVM_BIN\clang.exe" -O0 -o ctl\tests-test.exe ctl\crash.c
+          & .\ctl\tests-test.exe
+          Write-Host "control exit=0x$('{0:X8}' -f $LASTEXITCODE)"
+          Start-Sleep 5
+          $dumps = Get-ChildItem $env:DUMP_DIR -Filter *.dmp
+          Write-Host "CONTROL dumps=$($dumps.Count)"
+          $dumps | Remove-Item
+          $global:LASTEXITCODE = 0
+      - name: Link tests
         shell: cmd
-        run: sbt --server "sandbox3/nativeLink"
-      - name: Run probe
+        run: sbt --server "tests3/Test/nativeLink"
+      - name: Binary identity
         shell: pwsh
         run: |
-          $exe = Get-ChildItem -Recurse target/out -Filter 'sandbox*.exe' | Where-Object { $_.FullName -match 'sandbox' } | Select-Object -First 1
-          Write-Host "probe binary: $($exe.FullName)"
-          $results = @()
-          foreach ($mode in 'platform', 'virtual', 'platform', 'virtual', 'virtual') {
-            $log = "probe-$mode.log"
-            & $exe.FullName $mode *> $log
-            $code = $LASTEXITCODE
-            $last = Get-Content $log -Tail 3
-            Write-Host "===== mode=$mode exit=$code (0x$('{0:X8}' -f $code))"
-            Get-Content $log -TotalCount 1
-            $last | ForEach-Object { Write-Host "  $_" }
-            $results += "$mode=0x$('{0:X8}' -f $code)"
+          $exe = (Resolve-Path target/out/native0.5/scala-3*/tests/tests-test.exe).Path
+          & "$env:LLVM_BIN\llvm-objcopy.exe" --dump-section .text=text.bin $exe
+          Write-Host "TEXT sha256=$((Get-FileHash text.bin).Hash) exe sha256=$((Get-FileHash $exe).Hash)"
+      - name: Run tests
+        id: run
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          # Image base of each test process, sampled while the suite runs
+          $sampler = Start-Job {
+            $seen = @{}
+            while ($true) {
+              Get-Process tests-test -ErrorAction SilentlyContinue | ForEach-Object {
+                if (-not $seen.ContainsKey($_.Id)) {
+                  try { $seen[$_.Id] = $true; "pid=$($_.Id) base=0x$('{0:X}' -f [int64]$_.MainModule.BaseAddress)" } catch {}
+                }
+              }
+              Start-Sleep -Milliseconds 300
+            }
           }
-          Write-Host "SUMMARY $($results -join ' ')"
-      - name: Application error events
-        if: always()
+          sbt --server "tests3/testOnly -- -v"
+          $code = $LASTEXITCODE
+          Stop-Job $sampler
+          Receive-Job $sampler | ForEach-Object { Write-Host "LOADADDR $_" }
+          exit $code
+      - name: Crash analysis
+        if: steps.run.outcome == 'failure'
         shell: pwsh
         run: |
-          Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1001} -MaxEvents 10 -ErrorAction SilentlyContinue |
-            Where-Object { $_.Message -match 'sandbox' } |
-            ForEach-Object { Write-Host "---- $($_.TimeCreated) id=$($_.Id)"; Write-Host $_.Message }
+          Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1001} -MaxEvents 20 -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -match 'tests-test' } |
+            ForEach-Object { Write-Host "---- EVENT $($_.TimeCreated) id=$($_.Id)"; Write-Host $_.Message }
+          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+          $bin = (Resolve-Path target/out/native0.5/scala-3*/tests).Path
+          foreach ($d in Get-ChildItem $env:DUMP_DIR -Filter *.dmp) {
+            Write-Host "===== DUMP $($d.Name)"
+            if (Test-Path $cdb) {
+              & $cdb -z $d.FullName -y "$bin;srv*C:\symcache*https://msdl.microsoft.com/download/symbols" `
+                -c ".exr -1; .ecxr; r; kn 50; !teb; !address @rsp; ~*kn 30; q" 2>&1 | Select-Object -Last 800
+            } else { Write-Host "no cdb" }
+          }
+          $out = "$env:GITHUB_WORKSPACE\crash"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item "$env:DUMP_DIR\*" $out -ErrorAction SilentlyContinue
+          Copy-Item target/out/native0.5/scala-3*/tests/tests-test.* $out
+      - uses: actions/upload-artifact@v4
+        if: steps.run.outcome == 'failure'
+        with:
+          name: crash-${{ matrix.shard }}
+          path: crash
+          retention-days: 7
+      - name: Result
+        if: steps.run.outcome == 'failure'
+        run: exit 1

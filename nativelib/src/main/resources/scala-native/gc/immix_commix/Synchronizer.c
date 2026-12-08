@@ -141,6 +141,40 @@ static LONG WINAPI SafepointTrapHandler(EXCEPTION_POINTERS *ex) {
         Synchronizer_yield();
         return EXCEPTION_CONTINUE_EXECUTION;
     }
+    // REPRO diagnostics: report hardware faults this handler declines.
+    DWORD code = record->ExceptionCode;
+    if (code == EXCEPTION_ACCESS_VIOLATION ||
+        code == STATUS_GUARD_PAGE_VIOLATION ||
+        code == EXCEPTION_IN_PAGE_ERROR) {
+        NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+        char buffer[400];
+        int n = snprintf(
+            buffer, sizeof(buffer),
+            "[REPRO VEH] code=%08lx flags=%lx pc=%p addr=%p rw=%llu sp=%p "
+            "tid=%lu mutator=%p trap=%p teb.base=%p teb.limit=%p "
+            "teb.dealloc=%p\n",
+            (unsigned long)code, (unsigned long)record->ExceptionFlags,
+            record->ExceptionAddress,
+            record->NumberParameters > 1
+                ? (void *)(uintptr_t)record->ExceptionInformation[1]
+                : NULL,
+            record->NumberParameters > 0
+                ? (unsigned long long)record->ExceptionInformation[0]
+                : 0ULL,
+#if defined(_M_X64) || defined(__x86_64__)
+            (void *)(uintptr_t)ex->ContextRecord->Rsp,
+#else
+            (void *)(uintptr_t)ex->ContextRecord->Sp,
+#endif
+            (unsigned long)GetCurrentThreadId(), (void *)currentMutatorThread,
+            (void *)scalanative_GC_yieldpoint_trap, tib->StackBase,
+            tib->StackLimit, *(void **)((char *)tib + 0x1478));
+        DWORD written;
+        if (n > 0)
+            WriteFile(GetStdHandle(STD_ERROR_HANDLE), buffer,
+                      (DWORD)(n < (int)sizeof(buffer) ? n : sizeof(buffer)),
+                      &written, NULL);
+    }
     return EXCEPTION_CONTINUE_SEARCH;
 }
 

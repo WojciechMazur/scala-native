@@ -3,8 +3,8 @@ import scala.scalanative.unsafe._
 @extern object AvRepro {
   def avrepro_install(): CInt = extern
   def avrepro_info(): Unit = extern
-  def avrepro_probe(delta: CInt): CLong = extern
-  def avrepro_handled(): CLong = extern
+  def avrepro_probe(delta: CInt): CSSize = extern
+  def avrepro_handled(): CInt = extern
 }
 
 object Test {
@@ -15,8 +15,10 @@ object Test {
       var headroom = 0L
       System.out.print(s"$kind delta=$d ")
       System.out.flush()
-      run(() => headroom = AvRepro.avrepro_probe(d))
-      System.out.println(s"headroom=$headroom handled=${AvRepro.avrepro_handled()}")
+      run(() => headroom = AvRepro.avrepro_probe(d).toLong)
+      System.out.println(
+        s"headroom=$headroom handled=${AvRepro.avrepro_handled()}"
+      )
       System.out.flush()
       delta -= 16
     }

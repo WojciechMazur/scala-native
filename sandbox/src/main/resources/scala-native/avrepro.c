@@ -65,13 +65,14 @@ __attribute__((noinline)) intptr_t avrepro_probe(int delta) {
     return touch(limit);
 }
 
-long avrepro_handled(void) { return handled; }
+int avrepro_handled(void) { return (int)handled; }
 #else
+#include <stdint.h>
 int avrepro_install(void) { return 0; }
 void avrepro_info(void) {}
-long avrepro_probe(int delta) {
+intptr_t avrepro_probe(int delta) {
     (void)delta;
     return -1;
 }
-long avrepro_handled(void) { return 0; }
+int avrepro_handled(void) { return 0; }
 #endif

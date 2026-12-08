@@ -32,11 +32,11 @@ object Test {
         println("Hello, World!")
         return
       case Some("crash-platform") =>
-        val t = new Thread(() => AvRepro.avrepro_wild_read())
+        val t = new Thread(() => { AvRepro.avrepro_wild_read(); () })
         t.start(); t.join()
         return
       case Some("crash-virtual") =>
-        Thread.ofVirtual().start(() => AvRepro.avrepro_wild_read()).join()
+        Thread.ofVirtual().start(() => { AvRepro.avrepro_wild_read(); () }).join()
         return
       case _ => ()
     }

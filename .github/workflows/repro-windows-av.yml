@@ -1,0 +1,188 @@
+name: Repro Windows x64 access violation
+# Mirrors upstream "Windows / Runtime x64 (3, release-fast)" on the merge
+# commit that crashed (95b6fa6): NIR compiled by a Linux gate-like job, then
+# `test-runtime-native 3` on Windows, plus crash diagnostics.
+on:
+  push:
+    branches: ["repro/windows-av-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BUILDS: '[1]'
+  SHARDS: '[1, 2]'
+
+jobs:
+  config:
+    runs-on: ubuntu-24.04
+    outputs:
+      builds: ${{ steps.c.outputs.builds }}
+      shards: ${{ steps.c.outputs.shards }}
+    steps:
+      - id: c
+        run: |
+          echo "builds=$BUILDS" >> "$GITHUB_OUTPUT"
+          echo "shards=$SHARDS" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.build }}
+    needs: config
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        build: ${{ fromJSON(needs.config.outputs.builds) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+      - name: Compile all sources
+        timeout-minutes: 60
+        run: sbt "compile-all 3" "testInterface3/test"
+      - name: Pack build outputs
+        run: |
+          tar -I "zstd -T0" -chf "$RUNNER_TEMP/sbt-out.tar.zst" --ignore-failed-read --mode=u+w \
+            --exclude='target/out/value' \
+            --exclude='native' --exclude='native-test' --exclude='*.dSYM' \
+            --exclude='streams' --exclude='update' --exclude='test-reports' \
+            target/out
+          ls -lh "$RUNNER_TEMP/sbt-out.tar.zst"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sbt-out-3-b${{ matrix.build }}
+          path: ${{ runner.temp }}/sbt-out.tar.zst
+          retention-days: 2
+          compression-level: 0
+
+  runtime:
+    name: Runtime b${{ matrix.build }} s${{ matrix.shard }}
+    needs: [config, build]
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-windows
+      DUMP_DIR: D:\dumps
+    strategy:
+      fail-fast: false
+      matrix:
+        build: ${{ fromJSON(needs.config.outputs.builds) }}
+        shard: ${{ fromJSON(needs.config.outputs.shards) }}
+    steps:
+      - name: Setup git config
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/windows-setup-env
+        with:
+          scala-version: "3"
+      - uses: actions/download-artifact@v8
+        with:
+          name: sbt-out-3-b${{ matrix.build }}
+          path: ${{ runner.temp }}/sbt-out
+      - name: Unpack build outputs
+        shell: bash
+        run: |
+          zstd -dc "$RUNNER_TEMP/sbt-out/sbt-out.tar.zst" | tar -xf -
+          chmod -R u+w target/out
+          du -sh target/out/*
+      - name: Machine info and crash reporting
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Format-List Name,NumberOfCores,NumberOfLogicalProcessors
+          $wer = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting'
+          $pol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
+          Write-Host "WER before: svc=$((Get-Service WerSvc).Status)/$((Get-Service WerSvc).StartType)"
+          Get-ItemProperty $wer -ErrorAction SilentlyContinue | Format-List Disabled,DontShowUI
+          Get-ItemProperty $pol -ErrorAction SilentlyContinue | Format-List *
+          Set-ItemProperty $wer Disabled 0 -Type DWord -ErrorAction SilentlyContinue
+          Set-ItemProperty $wer DontShowUI 1 -Type DWord
+          if (Test-Path $pol) { Remove-ItemProperty $pol Disabled -ErrorAction SilentlyContinue }
+          Set-Service WerSvc -StartupType Manual
+          Start-Service WerSvc -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $env:DUMP_DIR | Out-Null
+          $key = "$wer\LocalDumps"
+          New-Item -Force $key | Out-Null
+          Set-ItemProperty $key DumpFolder $env:DUMP_DIR -Type ExpandString
+          Set-ItemProperty $key DumpType 1 -Type DWord
+          Set-ItemProperty $key DumpCount 20 -Type DWord
+          Write-Host "WER after: svc=$((Get-Service WerSvc).Status)"
+      - name: Crash controls
+        shell: cmd
+        env:
+          SCALANATIVE_MODE: release-fast
+        run: sbt --server "sandbox3/nativeLink"
+      - name: Run crash controls
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse target/out -Filter '*.exe' | Where-Object { $_.FullName -match 'sandbox' } | Select-Object -First 1
+          Write-Host "control binary: $($exe.FullName)"
+          foreach ($mode in 'crash-platform', 'crash-virtual') {
+            $out = & $exe.FullName $mode 2>&1 | Out-String
+            Write-Host "CONTROL $mode exit=0x$('{0:X8}' -f $LASTEXITCODE)"
+            Write-Host $out
+          }
+          Start-Sleep 5
+          Write-Host "CONTROL dumps=$((Get-ChildItem $env:DUMP_DIR -Filter *.dmp).Count)"
+          Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1001} -MaxEvents 5 -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host "CONTROL EVENT id=$($_.Id) $($_.Message.Split([Environment]::NewLine)[0..12] -join ' | ')" }
+          Get-ChildItem $env:DUMP_DIR -Filter *.dmp | Remove-Item
+          $global:LASTEXITCODE = 0
+      - name: Test runtime
+        id: run
+        continue-on-error: true
+        timeout-minutes: 60
+        shell: pwsh
+        run: |
+          $sampler = Start-Job {
+            $seen = @{}
+            while ($true) {
+              Get-Process tests-test -ErrorAction SilentlyContinue | ForEach-Object {
+                if (-not $seen.ContainsKey($_.Id)) {
+                  try { $seen[$_.Id] = $true; "pid=$($_.Id) base=0x$('{0:X}' -f [int64]$_.MainModule.BaseAddress)" } catch {}
+                }
+              }
+              Start-Sleep -Milliseconds 300
+            }
+          }
+          cmd /c 'set SCALANATIVE_GC=& set SCALANATIVE_MODE=release-fast& set SCALANATIVE_TEST_PREFETCH_DEBUG_INFO=1& set SCALANATIVE & sbt --server "test-runtime-native 3"'
+          $code = $LASTEXITCODE
+          Stop-Job $sampler
+          Receive-Job $sampler | ForEach-Object { Write-Host "LOADADDR $_" }
+          exit $code
+      - name: Binary identity
+        if: always()
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/out/native0.5/scala-3*/tests/tests-test.exe).Path
+          & "$env:LLVM_BIN\llvm-objcopy.exe" --dump-section .text=text.bin $exe
+          Write-Host "TEXT build=${{ matrix.build }} sha256=$((Get-FileHash text.bin).Hash)"
+      - name: Crash analysis
+        if: steps.run.outcome == 'failure'
+        shell: pwsh
+        run: |
+          Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1001} -MaxEvents 20 -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -match 'tests-test' } |
+            ForEach-Object { Write-Host "---- EVENT $($_.TimeCreated) id=$($_.Id)"; Write-Host $_.Message }
+          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+          $bin = (Resolve-Path target/out/native0.5/scala-3*/tests).Path
+          foreach ($d in Get-ChildItem $env:DUMP_DIR -Filter *.dmp) {
+            Write-Host "===== DUMP $($d.Name)"
+            if (Test-Path $cdb) {
+              & $cdb -z $d.FullName -y "$bin;srv*C:\symcache*https://msdl.microsoft.com/download/symbols" `
+                -c ".exr -1; .ecxr; r; kn 50; !teb; !address @rsp; ~*kn 30; q" 2>&1 | Select-Object -Last 800
+            } else { Write-Host "no cdb" }
+          }
+          $out = "$env:GITHUB_WORKSPACE\crash"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item "$env:DUMP_DIR\*" $out -ErrorAction SilentlyContinue
+          Copy-Item target/out/native0.5/scala-3*/tests/tests-test.* $out
+      - uses: actions/upload-artifact@v4
+        if: steps.run.outcome == 'failure'
+        with:
+          name: crash-b${{ matrix.build }}-s${{ matrix.shard }}
+          path: crash
+          retention-days: 7
+      - name: Result
+        if: steps.run.outcome == 'failure'
+        run: exit 1

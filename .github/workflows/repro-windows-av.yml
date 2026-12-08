@@ -1,0 +1,81 @@
+name: Repro Windows x64 access violation
+# tests-test.exe dies with 0xC0000005 in "Windows / Runtime x64 (3, release-fast)".
+# Each job links the test binary once, records its hash and the CPU, then reruns
+# the suite until a crash. Crash dumps, the binary and its PDB are uploaded.
+on:
+  push:
+    branches: ["repro/windows-av-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    name: Repro ${{ matrix.shard }}
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-windows
+      SCALANATIVE_MODE: release-fast
+      SCALANATIVE_TEST_PREFETCH_DEBUG_INFO: "1"
+      DUMP_DIR: ${{ github.workspace }}\dumps
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Setup git config
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/windows-setup-env
+        with:
+          scala-version: "3"
+      - name: Machine info and crash dumps
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Format-List Name,Manufacturer,NumberOfCores,NumberOfLogicalProcessors
+          New-Item -ItemType Directory -Force $env:DUMP_DIR | Out-Null
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\tests-test.exe'
+          New-Item -Force $key | Out-Null
+          Set-ItemProperty $key DumpFolder $env:DUMP_DIR -Type ExpandString
+          Set-ItemProperty $key DumpType 2 -Type DWord
+          Set-ItemProperty $key DumpCount 10 -Type DWord
+          Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting' DontShowUI 1 -Type DWord
+      - name: Link tests
+        shell: cmd
+        run: sbt --server "tests3/Test/nativeLink"
+      - name: Binary hash
+        shell: pwsh
+        run: Get-FileHash target/out/native0.5/scala-3*/tests/tests-test.exe | Format-List
+      - name: Run tests until crash
+        id: run
+        shell: cmd
+        run: >
+          sbt --server "tests3/test; tests3/test; tests3/test; tests3/test; tests3/test"
+      - name: Analyze dumps
+        if: failure()
+        shell: pwsh
+        run: |
+          $cdb = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe' -ErrorAction SilentlyContinue
+          $bin = (Resolve-Path target/out/native0.5/scala-3*/tests).Path
+          foreach ($d in Get-ChildItem $env:DUMP_DIR -Filter *.dmp) {
+            Write-Host "===== $($d.Name)"
+            if ($cdb) {
+              & $cdb.FullName -z $d.FullName -y "$bin;srv*C:\symcache*https://msdl.microsoft.com/download/symbols" -c ".ecxr; r; kn 40; ~*kn 25; !analyze -v; q" 2>&1 | Select-Object -Last 600
+            }
+          }
+      - name: Collect artifacts
+        if: failure()
+        shell: pwsh
+        run: |
+          $out = "$env:GITHUB_WORKSPACE\crash"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item $env:DUMP_DIR\* $out -ErrorAction SilentlyContinue
+          Copy-Item target/out/native0.5/scala-3*/tests/tests-test.* $out
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: crash-${{ matrix.shard }}
+          path: crash
+          retention-days: 7

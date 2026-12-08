@@ -16,8 +16,6 @@ import scala.scalanative.unsigned._
  *  Winsock.
  */
 object IOTestUtils {
-  private def posixOnly(): Nothing =
-    throw new UnsupportedOperationException("POSIX only")
 
   /** Returns `(readEnd, writeEnd)`. */
   def pipe(): (Int, Int) = if (isWindows) socketPair()
@@ -59,7 +57,7 @@ object IOTestUtils {
     else unistd.write(fd, buf, len.toUSize)
 
   private def lastError(): String =
-    if (isWindows) s"Winsock error ${Net.lastError()}" else LibcExt.strError()
+    if (isWindows) Net.message(Net.lastError()) else LibcExt.strError()
 
   /** Whether a failed read/write may be retried (`EINTR`); throws unless it
    *  only reports that the fd would block.
@@ -132,10 +130,16 @@ object IOTestUtils {
       poll(p, 1.toUSize, 0) > 0
     }
 
-  def setNonBlocking(fd: Int): Unit = if (isWindows) {
-    if (!WinSock.configure(fd))
-      throw new RuntimeException(s"FIONBIO failed: ${lastError()}")
-  } else {
+  /** Whether Windows object `h` is signaled. */
+  def isSignaled(h: Int): Boolean = if (!isWindows) false
+  else {
+    import scala.scalanative.windows.SynchApi.WaitForSingleObject
+    val handle = h.toLong.toPtr[Byte]
+    WaitForSingleObject(handle, 0.toUInt) == 0.toUInt
+  }
+
+  def setNonBlocking(fd: Int): Unit = if (isWindows) Net.configure(fd)
+  else {
     val flags = fcntl.fcntl(fd, fcntl.F_GETFL, 0)
     if (flags == -1 ||
         fcntl.fcntl(fd, fcntl.F_SETFL, flags | fcntl.O_NONBLOCK) == -1)
@@ -144,21 +148,23 @@ object IOTestUtils {
       )
   }
 
-  def isCloseOnExec(fd: Int): Boolean = if (isWindows) posixOnly()
+  def isCloseOnExec(fd: Int): Boolean = if (isWindows)
+    throw new UnsupportedOperationException("POSIX only")
   else {
     val flags = fcntl.fcntl(fd, fcntl.F_GETFD, 0)
     flags != -1 && (flags & fcntl.FD_CLOEXEC) != 0
   }
 
   /** Raises the soft RLIMIT_NOFILE towards `wanted`; returns the new limit,
-   *  `Long.MaxValue` when it is unlimited (an unlimited limit is kept).
+   *  `wanted` when it is unlimited (an unlimited limit is kept), and
+   *  `Int.MaxValue` on Windows, which has none.
    */
-  def raiseFdLimit(wanted: Long): Long = if (isWindows) Long.MaxValue
+  def raiseFdLimit(wanted: Long): Long = if (isWindows) Int.MaxValue
   else {
     import resource._
     val rl = stackalloc[rlimit]()
     if (getrlimit(RLIMIT_NOFILE, rl) != 0) return 0L
-    if (rl._1 == RLIM_INFINITY || rl._1.toLong < 0) return Long.MaxValue
+    if (rl._1 == RLIM_INFINITY || rl._1.toLong < 0) return wanted
     val cur = rl._1.toLong
     val unlimitedMax = rl._2 == RLIM_INFINITY || rl._2.toLong < 0
     if (cur >= wanted && cur > 0) return cur

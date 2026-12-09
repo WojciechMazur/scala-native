@@ -15,6 +15,117 @@
 #include "shared/ThreadUtil.h"
 #include "stackOverflowGuards.h"
 
+#ifdef _WIN32
+// REPRO diagnostics: report stack scan ranges that are not plain readable
+// memory of one reservation, before scanning them.
+#include <stdatomic.h>
+typedef LONG(NTAPI *ReproNtQueryInformationThread)(HANDLE, int, PVOID, ULONG,
+                                                   PULONG);
+typedef struct {
+    LONG exitStatus;
+    PVOID tebBaseAddress;
+    PVOID clientIdProcess;
+    PVOID clientIdThread;
+    ULONG_PTR affinityMask;
+    LONG priority;
+    LONG basePriority;
+} ReproThreadBasicInformation;
+
+static atomic_int reproReports = 0;
+
+static void Repro_teb(HANDLE thread, void **base, void **limit,
+                      void **dealloc) {
+    static ReproNtQueryInformationThread query = NULL;
+    *base = *limit = *dealloc = NULL;
+    if (query == NULL)
+        query = (ReproNtQueryInformationThread)GetProcAddress(
+            GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
+    ReproThreadBasicInformation info;
+    if (query == NULL || thread == NULL ||
+        query(thread, 0, &info, sizeof(info), NULL) != 0 ||
+        info.tebBaseAddress == NULL)
+        return;
+    NT_TIB *tib = (NT_TIB *)info.tebBaseAddress;
+    *base = tib->StackBase;
+    *limit = tib->StackLimit;
+    *dealloc = *(void **)((char *)tib + 0x1478);
+}
+
+static void Repro_write(const char *buffer, int n, size_t size) {
+    DWORD written;
+    if (n > 0)
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), buffer,
+                  (DWORD)(n < (int)size ? n : (int)size - 1), &written, NULL);
+}
+
+static void Repro_checkScan(MutatorThread *thread, word_t **stackTop,
+                            word_t **initialBottom, word_t **scanBottom,
+                            StackScanRange *ranges, int nRanges) {
+    for (int i = 0; i < nRanges; i++) {
+        char *from = (char *)ranges[i].from;
+        char *to = (char *)ranges[i].to;
+        if (from >= to)
+            continue;
+        MEMORY_BASIC_INFORMATION first;
+        if (VirtualQuery(from, &first, sizeof(first)) == 0)
+            continue;
+        char *bad = NULL;
+        MEMORY_BASIC_INFORMATION badInfo;
+        for (char *p = from; p < to;) {
+            MEMORY_BASIC_INFORMATION mbi;
+            if (VirtualQuery(p, &mbi, sizeof(mbi)) == 0) {
+                bad = p;
+                memset(&badInfo, 0, sizeof(badInfo));
+                break;
+            }
+            DWORD prot = mbi.Protect & 0xff;
+            if (mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) ||
+                prot == PAGE_NOACCESS || prot == 0 ||
+                mbi.AllocationBase != first.AllocationBase) {
+                bad = p;
+                badInfo = mbi;
+                break;
+            }
+            p = (char *)mbi.BaseAddress + mbi.RegionSize;
+        }
+        if (bad == NULL)
+            continue;
+        if (atomic_fetch_add(&reproReports, 1) >= 20)
+            return;
+        ThreadInfo *ti = thread->threadInfo;
+        void *tebBase, *tebLimit, *tebDealloc;
+        Repro_teb(thread->threadHandle, &tebBase, &tebLimit, &tebDealloc);
+        char buffer[1024];
+        int n = snprintf(
+            buffer, sizeof(buffer),
+            "[REPRO SCAN] mutator=%p tid=%lu state=%d inHost=%d "
+            "savedTop=%p stackTop=%p initialBottom=%p scanBottom=%p "
+            "range[%d/%d]=%p..%p size=%llu "
+            "ti=%p ti.top=%p ti.bottom=%p ti.size=%llu ti.max=%llu "
+            "ti.guard=%p ti.guardLow=%p ti.guardOpen=%d ti.main=%d "
+            "teb.base=%p teb.limit=%p teb.dealloc=%p "
+            "range.alloc=%p bad=%p bad.base=%p bad.size=%llu bad.alloc=%p "
+            "bad.state=%lx bad.protect=%lx gc.tid=%lu\n",
+            (void *)thread, (unsigned long)GetThreadId(thread->threadHandle),
+            (int)atomic_load(&thread->state), (int)atomic_load(&thread->inHost),
+            (void *)atomic_load(&thread->stackTop), (void *)stackTop,
+            (void *)initialBottom, (void *)scanBottom, i, nRanges, from, to,
+            (unsigned long long)(to - from), (void *)ti,
+            ti ? ti->stackTop : NULL, ti ? ti->stackBottom : NULL,
+            ti ? (unsigned long long)ti->stackSize : 0ULL,
+            ti ? (unsigned long long)ti->maxStackSize : 0ULL,
+            ti ? ti->stackGuardPage : NULL, ti ? ti->stackGuardLow : NULL,
+            ti ? (int)ti->stackGuardOpen : -1, ti ? (int)ti->isMainThread : -1,
+            tebBase, tebLimit, tebDealloc, first.AllocationBase, bad,
+            badInfo.BaseAddress, (unsigned long long)badInfo.RegionSize,
+            badInfo.AllocationBase, (unsigned long)badInfo.State,
+            (unsigned long)badInfo.Protect,
+            (unsigned long)GetCurrentThreadId());
+        Repro_write(buffer, n, sizeof(buffer));
+    }
+}
+#endif
+
 static inline void Marker_markLockWords(Heap *heap, Stack *stack,
                                         Object *object);
 static void Marker_markRange(Heap *heap, Stack *stack, word_t **from,
@@ -174,6 +285,9 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
     if (atomic_load_explicit(&thread->inHost, memory_order_acquire))
         return;
     word_t **stackBottom = thread->stackBottom;
+#ifdef _WIN32
+    word_t **reproInitialBottom = stackBottom;
+#endif
     word_t **stackTop = NULL;
     do {
         // Can spuriously fail, very rare, yet deadly
@@ -207,6 +321,10 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
     StackScanRange ranges[2];
     int nRanges = threadStackScanableRanges(stackTop, stackBottom,
                                             thread->threadInfo, ranges);
+#ifdef _WIN32
+    Repro_checkScan(thread, stackTop, reproInitialBottom, stackBottom, ranges,
+                    nRanges);
+#endif
     for (int i = 0; i < nRanges; i++)
         Marker_markRange(heap, stack, (word_t **)ranges[i].from,
                          (word_t **)ranges[i].to, sizeof(word_t));

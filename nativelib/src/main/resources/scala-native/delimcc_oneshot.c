@@ -374,22 +374,9 @@ static void releaseSlot(StackSlot *slot) {
 // Pages kept committed in a free stack.
 #define INITIAL_PAGES 2
 
-// REPRO: SCALANATIVE_REPRO_VT_GUARD=1 arms a guard region as large as the
-// thread stack guarantee instead of one page.
-static size_t reproGuardSize(void) {
-    static size_t size = 0;
-    if (size == 0) {
-        const char *v = getenv("SCALANATIVE_REPRO_VT_GUARD");
-        size = (v != NULL && v[0] == '1')
-                   ? scalanative_StackOverflowGuards_size()
-                   : resolvePageSize();
-    }
-    return size;
-}
-
-// Decommits all but the initial pages and re-arms the guard page.
+// Fix under test: guard region as large as the thread guarantee.
 static bool resetStack(Coroutine *coroutine) {
-    size_t page = reproGuardSize();
+    size_t page = scalanative_StackOverflowGuards_size();
     char *low = coroutine->teb.deallocation;
     char *limit =
         (char *)coroutine->teb.base - INITIAL_PAGES * resolvePageSize();

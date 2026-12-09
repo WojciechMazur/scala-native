@@ -54,6 +54,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
 #include <pthread.h>
@@ -373,11 +374,25 @@ static void releaseSlot(StackSlot *slot) {
 // Pages kept committed in a free stack.
 #define INITIAL_PAGES 2
 
+// REPRO: SCALANATIVE_REPRO_VT_GUARD=1 arms a guard region as large as the
+// thread stack guarantee instead of one page.
+static size_t reproGuardSize(void) {
+    static size_t size = 0;
+    if (size == 0) {
+        const char *v = getenv("SCALANATIVE_REPRO_VT_GUARD");
+        size = (v != NULL && v[0] == '1')
+                   ? scalanative_StackOverflowGuards_size()
+                   : resolvePageSize();
+    }
+    return size;
+}
+
 // Decommits all but the initial pages and re-arms the guard page.
 static bool resetStack(Coroutine *coroutine) {
-    size_t page = resolvePageSize();
+    size_t page = reproGuardSize();
     char *low = coroutine->teb.deallocation;
-    char *limit = (char *)coroutine->teb.base - INITIAL_PAGES * page;
+    char *limit =
+        (char *)coroutine->teb.base - INITIAL_PAGES * resolvePageSize();
     char *guard = limit - page;
     if (coroutine->teb.limit == limit)
         return true; // never grew: the guard page is still armed

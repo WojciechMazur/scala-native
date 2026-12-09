@@ -10,6 +10,8 @@
 
 static volatile char *faultPage;
 static volatile LONG handled;
+static volatile intptr_t frameBytes;
+static volatile DWORD frameFlags;
 
 static LONG WINAPI probeHandler(EXCEPTION_POINTERS *ex) {
     EXCEPTION_RECORD *r = ex->ExceptionRecord;
@@ -17,6 +19,12 @@ static LONG WINAPI probeHandler(EXCEPTION_POINTERS *ex) {
         (char *)r->ExceptionInformation[1] == (char *)faultPage) {
         DWORD old;
         VirtualProtect((void *)faultPage, 4096, PAGE_READWRITE, &old);
+        // Bytes the kernel pushed below the faulting RSP.
+        uintptr_t low = (uintptr_t)ex->ContextRecord;
+        if ((uintptr_t)r < low)
+            low = (uintptr_t)r;
+        frameBytes = (intptr_t)(ex->ContextRecord->Rsp - low);
+        frameFlags = ex->ContextRecord->ContextFlags;
         InterlockedIncrement(&handled);
         return EXCEPTION_CONTINUE_EXECUTION;
     }
@@ -66,6 +74,16 @@ __attribute__((noinline)) intptr_t avrepro_probe(int delta) {
 }
 
 int avrepro_handled(void) { return (int)handled; }
+intptr_t avrepro_frame(void) { return frameBytes; }
+int avrepro_frame_flags(void) { return (int)frameFlags; }
+
+// Commits `bytes` more of the current stack (alloca probes each page).
+__attribute__((noinline)) intptr_t avrepro_grow(int bytes) {
+    volatile char *space = alloca((size_t)bytes);
+    space[0] = 1;
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    return (intptr_t)((char *)tib->StackBase - (char *)tib->StackLimit);
+}
 #else
 #include <stdint.h>
 int avrepro_install(void) { return 0; }
@@ -75,6 +93,12 @@ intptr_t avrepro_probe(int delta) {
     return -1;
 }
 int avrepro_handled(void) { return 0; }
+intptr_t avrepro_frame(void) { return 0; }
+int avrepro_frame_flags(void) { return 0; }
+intptr_t avrepro_grow(int bytes) {
+    (void)bytes;
+    return 0;
+}
 #endif
 
 // Control crash: an unhandled read of an unmapped address.

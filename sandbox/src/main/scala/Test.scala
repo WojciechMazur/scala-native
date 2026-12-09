@@ -10,7 +10,7 @@ import scala.scalanative.unsafe._
 
 object Test {
   def sweep(kind: String, run: Runnable => Unit): Unit = {
-    var delta = 4096
+    var delta = 20480
     while (delta >= 0) {
       val d = delta
       var headroom = 0L
@@ -21,7 +21,7 @@ object Test {
         s"headroom=$headroom handled=${AvRepro.avrepro_handled()}"
       )
       System.out.flush()
-      delta -= 16
+      delta -= (if (delta > 4096) 512 else 64)
     }
   }
 

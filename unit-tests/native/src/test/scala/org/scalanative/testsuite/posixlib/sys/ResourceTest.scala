@@ -4,7 +4,7 @@ package sys
 import org.junit.Assert._
 import org.junit.Test
 
-import scalanative.meta.LinktimeInfo.isWindows
+import scalanative.meta.LinktimeInfo.{isCosmopolitan, isWindows}
 import scalanative.posix.errno._
 import scalanative.posix.sys.resource._
 import scalanative.posix.sys.resourceOps._
@@ -51,9 +51,9 @@ class ResourceTest {
     // Most operating systems will return EINVAL. Handle corner cases here.
     if (errno != EINVAL) {
       if (!(Platform.isLinux() || Platform.isFreeBSD() || Platform
-            .isOpenBSD() || Platform.isNetBSD())) {
+            .isOpenBSD() || Platform.isNetBSD() || isCosmopolitan)) {
         assertEquals("unexpected errno", EINVAL, errno)
-      } else if (errno != 0) { // Linux, FreeBSD
+      } else if (errno != 0) { // Linux, FreeBSD, Cosmopolitan
         // A pid of UInt.MaxValue is highly unlikely but, by one reading,
         // possible. If it exists and is found, it should not cause this test
         // to fail, just to be specious (have false look of genuineness).

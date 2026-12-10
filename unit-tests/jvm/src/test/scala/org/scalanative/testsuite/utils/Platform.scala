@@ -49,6 +49,7 @@ object Platform {
   final val isMacOs = osNameProp.toLowerCase.contains("mac")
   final val isApple = isMacOs
   final val isAppleEmbedded = false
+  final val isCosmopolitan = false
   final val isAppleSimulator = false
   final val isWindows = osNameProp.toLowerCase.startsWith("windows")
 

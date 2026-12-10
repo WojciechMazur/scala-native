@@ -7,7 +7,7 @@ import org.junit.Assume._
 import org.junit.{AfterClass, BeforeClass, Test}
 
 import scala.scalanative.meta.LinktimeInfo.{
-  isApple, isLinux, isMusl, isNetBSD, isOpenBSD, isWindows
+  isApple, isCosmopolitan, isLinux, isMusl, isNetBSD, isOpenBSD, isWindows
 }
 import scala.scalanative.posix.langinfo._
 import scala.scalanative.posix.locale.{LC_ALL, setlocale}
@@ -106,8 +106,8 @@ class LanginfoTest {
     // musl reports `setlocale(LC_ALL, "en_US.UTF-8")` as successful but
     // populates only C-equivalent locale data
     assumeFalse(
-      "musl ships only C-equivalent locale data for en_US",
-      isMusl
+      "musl and Cosmopolitan ship only C-equivalent locale data for en_US",
+      isMusl || isCosmopolitan
     )
 
     /* Warn here instead of doing a hard fail.

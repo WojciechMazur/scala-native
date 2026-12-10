@@ -23,8 +23,8 @@ class DatagramSocketTestOnJDK17 {
       hasAddress: InetAddress => Boolean
   ): NetworkInterface = {
     assumeFalse(
-      "NetworkInterface not implemented in Windows",
-      Platform.isWindows
+      "NetworkInterface not implemented in Windows or Cosmopolitan",
+      Platform.isWindows || Platform.isCosmopolitan
     )
     val candidates = NetworkInterface
       .getNetworkInterfaces()

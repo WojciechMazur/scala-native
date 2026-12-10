@@ -57,6 +57,26 @@ object FileChannelInterruptTest {
   def feed(fifo: Path): Process =
     new ProcessBuilder("sh", "-c", s"printf x > '$fifo'").start()
 
+  /* Writes one byte into the FIFO from another process and waits for it.
+   * On failure, stderr shows how far the writer got: "opening" before the
+   * open(O_WRONLY), "wrote" after the byte.
+   */
+  def feedAndWait(fifo: Path): Unit = {
+    val p = new ProcessBuilder(
+      "sh",
+      "-c",
+      s"echo opening >&2; printf x > '$fifo' && echo wrote >&2"
+    ).start()
+    val exited = p.waitFor(JoinMillis, TimeUnit.MILLISECONDS)
+    if (!exited) {
+      p.destroyForcibly()
+      p.waitFor(JoinMillis, TimeUnit.MILLISECONDS)
+    }
+    val stderr = new String(p.getErrorStream().readAllBytes()).trim()
+    assertTrue(s"writer still running; stderr: [$stderr]", exited)
+    assertEquals(s"writer exit code; stderr: [$stderr]", 0, p.exitValue())
+  }
+
   // Reads the FIFO from another process until killed.
   def drain(fifo: Path): Process =
     new ProcessBuilder("cat", fifo.toString())
@@ -625,16 +645,26 @@ class FileChannelInterruptTest {
         )
         assertWoken(out)
         assertThrew(classOf[AsynchronousCloseException], out)
-      } finally {
+        // close() does not wake a stream read: it still waits for data.
+        assertFalse(
+          s"stream read ended before the write: $streamRead",
+          streamRead.finished
+        )
+        feedAndWait(fifo)
         reader.join(JoinMillis)
-        if (reader.isAlive()) {
+        // The stream read locked first, so it got the byte.
+        assertEquals(
+          s"stream read after the write: $streamRead",
+          'x'.toInt,
+          streamRead.result
+        )
+      } finally {
+        if (reader.isAlive()) { // frees the thread only
           val p = feed(fifo)
           try reader.join(JoinMillis)
           finally p.destroyForcibly()
         }
       }
-      // The stream read locked first, so it got the byte.
-      assertEquals(s"stream read: $streamRead", 'x'.toInt, streamRead.result)
     }
   }
 

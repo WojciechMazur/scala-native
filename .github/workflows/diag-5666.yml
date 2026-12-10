@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [macos-26-intel]
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/macos-setup-env
@@ -30,24 +30,12 @@ jobs:
           sysctl -n machdep.cpu.brand_string hw.ncpu
           which clang && clang --version
       - name: Loop the test
-        timeout-minutes: 90
+        timeout-minutes: 100
         env:
           SCALANATIVE_MODE: release-fast
+          DIAG_ITERATIONS: "400"
         run: |
-          set +e
-          test=org.scalanative.testsuite.javalib.nio.channels.FileChannelInterruptTest
-          fails=0
-          for i in $(seq 1 30); do
-            sbt --client "tests3/testOnly $test" > run.log 2>&1
-            code=$?
-            grep -E "Test run .*finished|Test .* failed|writer|stream read" run.log | tail -8
-            if [ $code -ne 0 ]; then
-              fails=$((fails + 1))
-              echo "::error::iteration $i failed"
-              grep -B2 -A12 "FileChannelInterruptTest.*failed" run.log | head -60
-            fi
-            echo "--- iteration $i exit=$code"
-          done
-          sbt --client shutdown || true
-          echo "failures: $fails / 30"
-          [ $fails -eq 0 ]
+          sbt "tests3/testOnly org.scalanative.testsuite.javalib.nio.channels.FileChannelInterruptLoopTest org.scalanative.testsuite.javalib.nio.channels.FileChannelInterruptTest" 2>&1 | tee run.log
+          code=${PIPESTATUS[0]}
+          grep -E "DIAG|failed:" run.log || true
+          exit $code

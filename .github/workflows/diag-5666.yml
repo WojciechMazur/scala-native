@@ -1,0 +1,53 @@
+name: Diag 5666
+# Temporary: loops FileChannelInterruptTest on macOS Intel, release-fast.
+on:
+  push:
+    branches: [diag/5666-*]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  loop:
+    name: Loop ${{ matrix.runner }} (${{ matrix.shard }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26-intel]
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/macos-setup-env
+        with:
+          scala-version: "3"
+      - name: Environment
+        run: |
+          sw_vers
+          uname -a
+          echo "ImageOS=$ImageOS ImageVersion=$ImageVersion"
+          sysctl -n machdep.cpu.brand_string hw.ncpu
+          which clang && clang --version
+      - name: Loop the test
+        timeout-minutes: 90
+        env:
+          SCALANATIVE_MODE: release-fast
+        run: |
+          set +e
+          test=org.scalanative.testsuite.javalib.nio.channels.FileChannelInterruptTest
+          fails=0
+          for i in $(seq 1 30); do
+            sbt --client "tests3/testOnly $test" > run.log 2>&1
+            code=$?
+            grep -E "Test run .*finished|Test .* failed|writer|stream read" run.log | tail -8
+            if [ $code -ne 0 ]; then
+              fails=$((fails + 1))
+              echo "::error::iteration $i failed"
+              grep -B2 -A12 "FileChannelInterruptTest.*failed" run.log | head -60
+            fi
+            echo "--- iteration $i exit=$code"
+          done
+          sbt --client shutdown || true
+          echo "failures: $fails / 30"
+          [ $fails -eq 0 ]

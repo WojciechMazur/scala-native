@@ -39,6 +39,13 @@
 // some missing are deprecated or not supported
 // others missing can be found in clib
 
+// Cosmopolitan has no timer_create: use the Linux values
+#ifndef SIGEV_NONE
+#define SIGEV_SIGNAL 0
+#define SIGEV_NONE 1
+#define SIGEV_THREAD 2
+#endif
+
 int scalanative_sigev_none() { return SIGEV_NONE; }
 int scalanative_sigev_signal() { return SIGEV_SIGNAL; }
 int scalanative_sigev_thread() { return SIGEV_THREAD; }

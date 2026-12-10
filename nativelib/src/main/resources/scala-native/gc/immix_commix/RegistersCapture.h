@@ -6,7 +6,8 @@
 #include <windows.h>
 #endif
 
-#if defined(__i386__) || defined(__x86__)
+// Cosmopolitan defines __x86__ for x86_64 as well
+#if (defined(__i386__) || defined(__x86__)) && !defined(__x86_64__)
 #define CAPTURE_X86
 typedef struct {
     void *ebx;

@@ -693,6 +693,8 @@ class ProcessTest {
     assumeNotCrossCompiling()
     assumeMultithreadingIsEnabled()
     assumeNot32Bit() // Flaky on x86
+    // A child spawned concurrently sometimes never reports its exit
+    assumeFalse("Hangs on Cosmopolitan", Platform.isCosmopolitan)
 
     val iterations = 16
 

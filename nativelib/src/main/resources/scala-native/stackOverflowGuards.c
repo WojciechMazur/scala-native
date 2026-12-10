@@ -23,6 +23,36 @@
 
 __attribute((noreturn)) extern void scalanative_throwStackOverflowError();
 
+#if defined(__COSMOPOLITAN__)
+#include <ucontext.h>
+// From libc/nexgen32e/stackframe.h and libc/log/backtrace.internal.h, which
+// need _COSMO_SOURCE
+struct StackFrame {
+    struct StackFrame *next;
+    intptr_t addr;
+};
+void ShowBacktrace(int, const struct StackFrame *);
+// libunwind cannot step out of a signal frame in a Cosmopolitan binary, so
+// StackTrace_PrintStackTrace shows nothing: walk the frame pointers of the
+// interrupted code instead, named with the symbol table cosmo reads.
+static void printCrashSite(siginfo_t *info, void *context) {
+    ucontext_t *uc = (ucontext_t *)context;
+    if (uc == NULL)
+        return;
+#if defined(__x86_64__)
+    intptr_t pc = (intptr_t)uc->uc_mcontext.rip;
+    struct StackFrame *fp = (struct StackFrame *)uc->uc_mcontext.rbp;
+#else
+    intptr_t pc = (intptr_t)uc->uc_mcontext.pc;
+    struct StackFrame *fp = (struct StackFrame *)uc->uc_mcontext.regs[29];
+#endif
+    fprintf(stderr, "%s si_code=%d pc=%p\n", SN_ERROR_PREFIX, info->si_code,
+            (void *)pc);
+    struct StackFrame top = {fp, pc};
+    ShowBacktrace(2, &top);
+}
+#endif
+
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 // sigaltstack is prohibited on tvOS and watchOS: handlers run on the thread
@@ -293,6 +323,9 @@ static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
         }
         fprintf(stderr, "%s Unhandled signal %d, si_addr=%p\n", SN_ERROR_PREFIX,
                 sig, info->si_addr);
+#if defined(__COSMOPOLITAN__)
+        printCrashSite(info, context);
+#endif
         StackTrace_PrintStackTrace();
         // _exit rather than exit: exit() is not async-signal-safe, and would
         // run shutdown hooks on a spawned thread that can deadlock on a GC lock

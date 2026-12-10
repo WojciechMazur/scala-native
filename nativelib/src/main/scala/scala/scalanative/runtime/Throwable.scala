@@ -2,6 +2,7 @@ package scala.scalanative.runtime
 
 import java.nio.charset.{Charset, StandardCharsets}
 
+import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.unsafe._
 
@@ -19,8 +20,9 @@ abstract class Throwable @noinline protected (
       case size =>
         // Not null only when we use custom exception handling without C++
         // struct ExceptionWrapper { Throwable, _UnwindException }
-        val blob = BlobArray.alloc(size)
-        Intrinsics.storeObject(blob.atRawUnsafe(0), this)
+        // _Unwind_Exception is 16-byte aligned, array values may not be
+        val blob = BlobArray.alloc(size + Throwable.WrapperAlignment - 1)
+        Intrinsics.storeObject(Throwable.alignedWrapper(blob), this)
         blob
     }
 
@@ -146,13 +148,26 @@ private object Throwable {
     def sizeOfExceptionWrapper: Int = extern
   }
 
+  // Alignment of _Unwind_Exception, which GCC uses for SSE stores
+  final val WrapperAlignment = 16
+
+  /** ExceptionWrapper in its blob: array values are only 8-byte aligned when
+   *  the array header holds a lock word
+   */
+  @alwaysinline def alignedWrapper(blob: BlobArray): RawPtr = {
+    val start = blob.atRawUnsafe(0)
+    val padding =
+      -Intrinsics.castRawPtrToInt(start) & (WrapperAlignment - 1)
+    Intrinsics.elemRawPtr(start, padding)
+  }
+
   @exported("scalanative_Throwable_showStackTrace")
   def showStackTrace(self: Throwable): Unit = self.showStackTrace()
 
   @exported("scalanative_Throwable_exceptionWrapper")
   def exceptionWrapper(self: Throwable): RawPtr =
     if (OutOfMemory.isFallback(self)) null
-    else self.exceptionWrapper.atRawUnsafe(0)
+    else alignedWrapper(self.exceptionWrapper)
 
   @exported("scalanative_Throwable_onCatchHandler")
   def onCatchHandler(self: Throwable): CFuncPtr1[Throwable, Unit] /* | Null*/ =

@@ -48,6 +48,8 @@ object Platform {
   final val isAppleSimulator =
     scala.scalanative.meta.LinktimeInfo.isAppleSimulator
   final val isWindows = runtime.Platform.isWindows()
+  // Cosmopolitan libc (APE binaries), whichever OS runs the binary
+  final val isCosmopolitan = scala.scalanative.meta.LinktimeInfo.isCosmopolitan
 
   /** True when the current process can create symbolic links. */
   lazy val canCreateSymbolicLinks: Boolean =

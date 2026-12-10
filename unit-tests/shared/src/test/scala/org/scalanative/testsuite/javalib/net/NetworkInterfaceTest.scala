@@ -25,6 +25,12 @@ object NetworkInterfaceTest {
   def beforeClass(): Unit = {
 
     assumeFalse("Not implemented in Windows", Platform.isWindows)
+
+    assumeFalse(
+      "Cosmopolitan libc has no if_nameindex(3)",
+
+      Platform.isCosmopolitan
+    )
   }
 }
 

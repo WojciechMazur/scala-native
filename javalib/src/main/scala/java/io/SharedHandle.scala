@@ -148,7 +148,7 @@ private[java] object SharedHandle {
       val fds = stackalloc[CInt](2)
       // pipe2 sets close-on-exec atomically; Apple has no pipe2.
       val created =
-        if (isLinux || isFreeBSD || isOpenBSD || isNetBSD)
+        if (isLinux || isFreeBSD || isOpenBSD || isNetBSD || isCosmopolitan)
           unistd.pipe2(fds, fcntl.O_CLOEXEC) == 0
         else
           unistd.pipe(fds) == 0 && {

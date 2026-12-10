@@ -13,6 +13,17 @@
 #define SN_SECTION_RANGE(id, elf, mach, coff) &id##_start + 1, &id##_end
 #define SN_KEEP_SECTION(id)
 
+#elif defined(__COSMOPOLITAN__)
+
+/* ape.lds name-sorts .sort.data.* inside .data: codegen emits entries into
+ * .sort.data.<name>.1, delimited by the .0 and .2 markers. */
+#define SN_DECLARE_SECTION(id, elf, mach, coff)                                \
+    static uintptr_t id##_start SN_SECTION_STORAGE(".sort.data." elf ".0") =   \
+        0;                                                                     \
+    static uintptr_t id##_end SN_SECTION_STORAGE(".sort.data." elf ".2") = 0;
+#define SN_SECTION_RANGE(id, elf, mach, coff) &id##_start + 1, &id##_end
+#define SN_KEEP_SECTION(id)
+
 #elif defined(__APPLE__)
 
 #define SN_DECLARE_SECTION(id, elf, mach, coff)                                \

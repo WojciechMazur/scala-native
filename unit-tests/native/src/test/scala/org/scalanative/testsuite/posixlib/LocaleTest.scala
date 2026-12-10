@@ -81,8 +81,8 @@ class LocaleTest {
     // musl reports setlocale(en_US) as successful but populates only
     // C-equivalent locale data
     assumeFalse(
-      "musl ships only C-equivalent locale data for en_US",
-      LinktimeInfo.isMusl
+      "musl and Cosmopolitan ship only C-equivalent locale data for en_US",
+      LinktimeInfo.isMusl || LinktimeInfo.isCosmopolitan
     )
 
     // Multi-arch CI tests do not have an en_US locale; warn not fail

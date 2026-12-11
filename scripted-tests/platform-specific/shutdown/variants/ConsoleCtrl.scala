@@ -20,6 +20,29 @@ import scala.scalanative.windows._
 @extern object ConsoleDiag {
   def GetConsoleProcessList(list: Ptr[DWord], count: DWord): DWord = extern
   def GetConsoleCP(): UInt = extern
+  @name("SetConsoleCtrlHandler")
+  def rawSetHandler(handler: Ptr[Byte], add: CInt): CInt = extern
+  @name("GenerateConsoleCtrlEvent")
+  def rawGenerate(event: UInt, group: UInt): CInt = extern
+}
+
+object Probe {
+  @volatile var hits = 0
+  val handler: CFuncPtr1[DWord, Bool] = (event: DWord) => {
+    if (event == 0.toUInt) hits += 1
+    1
+  }
+  // Delivers CTRL_C_EVENT to this process' console, it must be alone in it
+  def apply(label: String): Unit = {
+    ConsoleDiag.rawSetHandler(CFuncPtr.toPtr(handler), 1)
+    val before = hits
+    val sent = ConsoleDiag.rawGenerate(0.toUInt, 0.toUInt)
+    Thread.sleep(500)
+    ConsoleDiag.rawSetHandler(CFuncPtr.toPtr(handler), 0)
+    System.err.println(
+      s"probe $label sent=$sent fired=${hits > before}"
+    )
+  }
 }
 
 object ConsoleCtrl {
@@ -44,8 +67,13 @@ object ConsoleCtrl {
   def child(mode: String, ready: String, started: String): Unit = {
     // Ignoring CTRL_C_EVENT is inherited from the process that started the
     // test (e.g. a JVM in a new process group), the parent may not reset it
-    if (mode == "c")
-      assert(SetConsoleCtrlHandler(null, add = false), "child CTRL_C reset")
+    if (mode == "c") {
+      Probe("child entry")
+      SetConsoleCtrlHandler(null, add = false)
+      Probe("child after windowslib reset")
+      ConsoleDiag.rawSetHandler(null, 0)
+      Probe("child after raw reset")
+    }
     System.err.println(s"child $mode ${consoleInfo()}")
     Runtime.getRuntime.addShutdownHook(new Thread(() => {
       Files.createFile(Paths.get(started))
@@ -140,8 +168,15 @@ object ConsoleCtrl {
         CREATE_NEW_CONSOLE
     }
     // The child inherits whether CTRL_C_EVENT is ignored
+    if (mode == "c") Probe("parent start")
     if (!SetConsoleCtrlHandler(null, add = false))
       System.err.println(s"parent CTRL_C reset failed: ${GetLastError()}")
+    if (mode == "c") {
+      Probe("parent after windowslib reset")
+      ConsoleDiag.rawSetHandler(null, 0)
+      Probe("parent after raw reset")
+      SetConsoleCtrlHandler(null, add = false)
+    }
     System.err.println(s"parent $mode ${consoleInfo()}")
     val info = alloc[ProcessInformation]()
     assert(

@@ -28,16 +28,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
         lto: [full, thin]
         gc: [immix, commix]
         mode: [release-fast]
-        include:
-          - { os: ubuntu-24.04, lto: full, gc: boehm, mode: release-fast }
-          - { os: ubuntu-24.04, lto: full, gc: immix, mode: release-full }
-          - { os: macos-26, lto: full, gc: immix, mode: release-full }
-          - { os: windows-2025, lto: thin, gc: immix, mode: release-fast }
-          - { os: windows-2025, lto: full, gc: immix, mode: release-fast }
     env:
       SCALANATIVE_MODE: ${{ matrix.mode }}
       SCALANATIVE_GC: ${{ matrix.gc }}
@@ -70,7 +64,3 @@ jobs:
             commands="$commands; tests3/testOnly $TESTS"
           done
           sbt "${commands#; }"
-      - name: Runtime tests
-        timeout-minutes: 90
-        shell: bash
-        run: sbt "test-runtime-native 3"

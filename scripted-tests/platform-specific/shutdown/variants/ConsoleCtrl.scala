@@ -17,26 +17,59 @@ import scala.scalanative.windows.WinUserApi._
 import scala.scalanative.windows.WinUserApiExt._
 import scala.scalanative.windows._
 
+@extern object ConsoleDiag {
+  def GetConsoleProcessList(list: Ptr[DWord], count: DWord): DWord = extern
+  def GetConsoleCP(): UInt = extern
+}
+
 object ConsoleCtrl {
+  def consoleInfo(): String = {
+    val list = stackalloc[DWord](16)
+    val n = ConsoleDiag.GetConsoleProcessList(list, 16.toUInt).toInt
+    val pids = (0 until n.min(16)).map(i => list(i).toInt).mkString(",")
+    s"cp=${ConsoleDiag.GetConsoleCP()} window=${GetConsoleWindow() != null} procs=[$pids] self=${GetCurrentProcessId()}"
+  }
+
   def main(args: Array[String]): Unit =
     if (!isWindows) println("skipped")
     else if (args(0) == "child") child(args(1), args(2), args(3))
-    else Seq("c", "break", "close").foreach(parent(args(0), _))
+    else {
+      val failures = Seq("c", "break", "close").flatMap { mode =>
+        try { parent(args(0), mode); None }
+        catch { case e: Throwable => e.printStackTrace(); Some(mode) }
+      }
+      assert(failures.isEmpty, s"failed modes: $failures")
+    }
 
   def child(mode: String, ready: String, started: String): Unit = {
     // Ignoring CTRL_C_EVENT is inherited from the process that started the
     // test (e.g. a JVM in a new process group), the parent may not reset it
     if (mode == "c")
       assert(SetConsoleCtrlHandler(null, add = false), "child CTRL_C reset")
-    System.err.println(
-      s"child $mode console ${GetConsoleWindow() != null}"
-    )
+    System.err.println(s"child $mode ${consoleInfo()}")
     Runtime.getRuntime.addShutdownHook(new Thread(() => {
       Files.createFile(Paths.get(started))
       println(s"hook start $mode")
       Thread.sleep(1000)
       println(s"hook done $mode")
     }))
+    // Runs before the runtime handler
+    assert(
+      SetConsoleCtrlHandler(
+        (event: DWord) => {
+          scala.scalanative.libc.stdio.fprintf(
+            scala.scalanative.libc.stdio.stderr,
+            c"child got ctrl event %u\n",
+            event
+          )
+          scala.scalanative.libc.stdio
+            .fflush(scala.scalanative.libc.stdio.stderr)
+          0
+        },
+        add = true
+      ),
+      "diag handler"
+    )
     Files.createFile(Paths.get(ready))
     Thread.sleep(60000)
     println(s"not interrupted $mode")
@@ -74,6 +107,7 @@ object ConsoleCtrl {
         }
       case _ =>
         attached(pid, exited) {
+          System.err.println(s"attached $mode ${consoleInfo()}")
           SetConsoleCtrlHandler(null, add = true)
           // CTRL_C_EVENT reaches the whole console, here only the child
           val (event, group) =
@@ -108,7 +142,7 @@ object ConsoleCtrl {
     // The child inherits whether CTRL_C_EVENT is ignored
     if (!SetConsoleCtrlHandler(null, add = false))
       System.err.println(s"parent CTRL_C reset failed: ${GetLastError()}")
-    System.err.println(s"parent $mode console ${GetConsoleWindow() != null}")
+    System.err.println(s"parent $mode ${consoleInfo()}")
     val info = alloc[ProcessInformation]()
     assert(
       CreateProcessW(

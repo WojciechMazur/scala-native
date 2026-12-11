@@ -133,7 +133,7 @@ private[scalanative] object LLVM {
       else Seq("-fomit-frame-pointer")
 
     val flags: Seq[String] =
-      buildTargetCompileOpts ++ flto(Some(inpath)) ++ sanitizer ++
+      buildTargetCompileOpts ++ flto ++ sanitizer ++
         target ++ langOptions ++ platformFlags ++ debugFlags ++
         configFlags ++ Seq("-fvisibility=hidden", opt) ++
         framePointerFlags ++
@@ -359,7 +359,7 @@ private[scalanative] object LLVM {
 
       try {
         buildTargetLinkOpts.foreach(add)
-        flto().foreach(add)
+        flto.foreach(add)
         debugFlags.foreach(add)
         platformFlags.foreach(add)
         linkNameFlags.foreach(add)
@@ -505,24 +505,11 @@ private[scalanative] object LLVM {
       Seq("-g")
     } else Nil
 
-  /** LTO flags for compiling `compiledFile`, or for linking if `None`. */
-  private def flto(compiledFile: Option[String] = None)(implicit
-      config: Config,
-      analysis: ReachabilityAnalysis.Result
-  ): Seq[String] = {
-    def isNativeSource = compiledFile.exists(!_.endsWith(llExt))
-    def usesContinuations = analysis.preprocessorDefinitions
-      .exists(_.name.startsWith("__SCALANATIVE_DELIMCC_"))
+  private def flto(implicit config: Config): Seq[String] =
     config.compilerConfig.lto match {
       case LTO.None => Seq.empty
-      // Inlined C/C++ could reuse a TLS address across a continuation suspend,
-      // reading the old carrier's state after a virtual thread migrates.
-      case _
-          if isNativeSource && config.compilerConfig.multithreadingSupport && usesContinuations =>
-        Seq("-fno-lto")
-      case lto => Seq(s"-flto=${lto.name}")
+      case lto      => Seq(s"-flto=${lto.name}")
     }
-  }
 
   private def sanitizer(implicit config: Config): Seq[String] =
     config.compilerConfig.sanitizer match {

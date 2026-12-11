@@ -98,6 +98,10 @@ jobs:
             build-mode: release-size
             lto: thin
             gc: immix
+          - scala: "3"
+            build-mode: release-fast
+            lto: full
+            gc: immix
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/linux-setup-env

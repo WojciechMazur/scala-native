@@ -21,7 +21,7 @@ import scala.scalanative.windows._
   def GetConsoleProcessList(list: Ptr[DWord], count: DWord): DWord = extern
   def GetConsoleCP(): UInt = extern
   @name("SetConsoleCtrlHandler")
-  def rawSetHandler(handler: Ptr[Byte], add: CInt): CInt = extern
+  def rawSetHandler(handler: CVoidPtr, add: CInt): CInt = extern
   @name("GenerateConsoleCtrlEvent")
   def rawGenerate(event: UInt, group: UInt): CInt = extern
 }

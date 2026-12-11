@@ -133,8 +133,9 @@ private[scalanative] object LLVM {
       else Seq("-fomit-frame-pointer")
 
     val flags: Seq[String] =
-      buildTargetCompileOpts ++ flto ++ sanitizer ++
-        target ++ langOptions ++ platformFlags ++ debugFlags ++
+      buildTargetCompileOpts ++ flto ++
+        (if (!isLl && flto.nonEmpty) Seq("-fno-inline") else Nil) ++
+        sanitizer ++ target ++ langOptions ++ platformFlags ++ debugFlags ++
         configFlags ++ Seq("-fvisibility=hidden", opt) ++
         framePointerFlags ++
         config.compileOptions ++ fileOptions

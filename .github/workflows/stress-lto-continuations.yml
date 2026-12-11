@@ -1,0 +1,76 @@
+name: Stress LTO with continuations
+# Fork only: stresses native sources compiled for LTO while continuations
+# migrate between threads (#5149). Not meant to be merged upstream.
+on:
+  push:
+    branches: ["ci-stress/lto-**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stress-lto-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SCALANATIVE_TEST_PREFETCH_DEBUG_INFO: 1
+  REPEATS: 10
+  TESTS: >-
+    scala.scalanative.runtime.Continuations*
+    *VirtualThread*
+    *ThreadLocal*
+
+jobs:
+  stress:
+    name: ${{ matrix.os }} ${{ matrix.lto }} ${{ matrix.gc }} ${{ matrix.mode }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26]
+        lto: [full, thin]
+        gc: [immix, commix]
+        mode: [release-fast]
+        include:
+          - { os: ubuntu-24.04, lto: full, gc: boehm, mode: release-fast }
+          - { os: ubuntu-24.04, lto: full, gc: immix, mode: release-full }
+          - { os: macos-26, lto: full, gc: immix, mode: release-full }
+          - { os: windows-2025, lto: thin, gc: immix, mode: release-fast }
+          - { os: windows-2025, lto: full, gc: immix, mode: release-fast }
+    env:
+      SCALANATIVE_MODE: ${{ matrix.mode }}
+      SCALANATIVE_GC: ${{ matrix.gc }}
+      SCALANATIVE_LTO: ${{ matrix.lto }}
+      SCALANATIVE_OPTIMIZE: true
+    steps:
+      - name: Setup git config
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        if: runner.os == 'Linux'
+        with:
+          scala-version: "3"
+      - uses: ./.github/actions/macos-setup-env
+        if: runner.os == 'macOS'
+        with:
+          scala-version: "3"
+          gc: ${{ matrix.gc }}
+      - uses: ./.github/actions/windows-setup-env
+        if: runner.os == 'Windows'
+        with:
+          scala-version: "3"
+      - name: Stress continuation and virtual thread tests
+        timeout-minutes: 90
+        shell: bash
+        run: |
+          commands=""
+          for i in $(seq 1 "$REPEATS"); do
+            commands="$commands; tests3/testOnly $TESTS"
+          done
+          sbt "${commands#; }"
+      - name: Runtime tests
+        timeout-minutes: 90
+        shell: bash
+        run: sbt "test-runtime-native 3"

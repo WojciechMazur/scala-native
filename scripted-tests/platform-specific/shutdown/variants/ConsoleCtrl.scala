@@ -6,6 +6,7 @@ import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.ConsoleApi._
 import scala.scalanative.windows.ConsoleApiExt._
+import scala.scalanative.windows.ErrorHandlingApi._
 import scala.scalanative.windows.HandleApi._
 import scala.scalanative.windows.ProcessThreadsApi._
 import scala.scalanative.windows.ProcessThreadsApiExt._
@@ -23,6 +24,13 @@ object ConsoleCtrl {
     else Seq("c", "break", "close").foreach(parent(args(0), _))
 
   def child(mode: String, ready: String, started: String): Unit = {
+    // Ignoring CTRL_C_EVENT is inherited from the process that started the
+    // test (e.g. a JVM in a new process group), the parent may not reset it
+    if (mode == "c")
+      assert(SetConsoleCtrlHandler(null, add = false), "child CTRL_C reset")
+    System.err.println(
+      s"child $mode console ${GetConsoleWindow() != null}"
+    )
     Runtime.getRuntime.addShutdownHook(new Thread(() => {
       Files.createFile(Paths.get(started))
       println(s"hook start $mode")
@@ -98,7 +106,9 @@ object ConsoleCtrl {
         CREATE_NEW_CONSOLE
     }
     // The child inherits whether CTRL_C_EVENT is ignored
-    SetConsoleCtrlHandler(null, add = false)
+    if (!SetConsoleCtrlHandler(null, add = false))
+      System.err.println(s"parent CTRL_C reset failed: ${GetLastError()}")
+    System.err.println(s"parent $mode console ${GetConsoleWindow() != null}")
     val info = alloc[ProcessInformation]()
     assert(
       CreateProcessW(

@@ -8,7 +8,8 @@ import scala.scalanative.windows.HandleApi.Handle
 object ConsoleApi {
   type HandlerRoutine = CFuncPtr1[DWord, Bool]
 
-  def SetConsoleCtrlHandler(handler: HandlerRoutine, add: Boolean): Boolean =
+  // BOOL argument: Scala Boolean is passed as i1, leaving upper bits unset
+  def SetConsoleCtrlHandler(handler: HandlerRoutine, add: Bool): Boolean =
     extern
   def GenerateConsoleCtrlEvent(event: DWord, processGroupId: DWord): Boolean =
     extern

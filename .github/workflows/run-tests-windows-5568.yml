@@ -1,0 +1,50 @@
+# Fork-only focused Windows CI: dump thread stacks of the hung test binary.
+name: Run tests Windows hang dump (5568)
+on:
+  push:
+    branches:
+      - "claude/windows-5568-hang"
+concurrency:
+  group: windows-5568-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-hang:
+    name: tests3 hang dump (windows-2025)
+    runs-on: windows-2025
+    steps:
+      - name: Setup git config
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/windows-setup-env
+        with:
+          scala-version: "3"
+      - name: Test with stall watchdog
+        timeout-minutes: 100
+        shell: pwsh
+        run: |
+          $log = "$env:RUNNER_TEMP\sbt.log"
+          $cmdline = '/c sbt --server "tests3/test" > "' + $log + '" 2>&1'
+          $sbt = Start-Process -FilePath cmd.exe -ArgumentList $cmdline -PassThru -NoNewWindow
+          $cdb = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          Write-Host "cdb: $($cdb.FullName)"
+          $lastLen = 0; $lastChange = Get-Date; $dumped = $false
+          while (-not $sbt.HasExited) {
+            Start-Sleep -Seconds 30
+            $len = (Get-Item $log -ErrorAction SilentlyContinue).Length
+            if ($len -ne $lastLen) { $lastLen = $len; $lastChange = Get-Date }
+            $idle = ((Get-Date) - $lastChange).TotalMinutes
+            $tp = Get-Process -Name 'tests-test*' -ErrorAction SilentlyContinue
+            if ($idle -gt 6 -and $tp -and -not $dumped) {
+              Write-Host "=== STALL: no output for $idle min; last lines:"
+              Get-Content $log -Tail 15
+              foreach ($p in $tp) {
+                Write-Host "=== STACKS of $($p.Name) pid $($p.Id)"
+                & $cdb.FullName -p $p.Id -c ".lines -e; ~*kn 60; qd" 2>&1 | Out-String -Width 400 | Write-Host
+              }
+              $dumped = $true
+              $tp | Stop-Process -Force
+            }
+          }
+          Write-Host "=== sbt log tail"
+          Get-Content $log -Tail 40

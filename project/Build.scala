@@ -1378,7 +1378,7 @@ object Build {
         project.mapBinaryVersions { version =>
           _.settings(
             Test / testOptions :=
-              Tests.Argument(TestFrameworks.JUnit, "--verbosity=1") +:
+              Tests.Argument(TestFrameworks.JUnit, "--verbosity=2") +:
                 (Test / testOptions).value,
             Test / scalacOptions += Def.taskDyn {
               val pluginProject = junitPlugin.forBinaryVersion(version)

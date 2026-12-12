@@ -361,7 +361,11 @@ class FilesTest {
       // ctime is not "birth time", which may differ. The JDK on Linux reports
       // birth time where the file system records it, and a copy gets a new one.
       if (!(Platform.executingInJVM && Platform.isLinux))
-        assertEquals("creationTime", attrs.creationTime, copyAttrs.creationTime)
+        assertEquals(
+          "creationTime",
+          comparable(attrs.creationTime),
+          comparable(copyAttrs.creationTime)
+        )
 
       (attrs, copyAttrs) match {
         case (attrs: PosixFileAttributes, copyAttrs: PosixFileAttributes) =>

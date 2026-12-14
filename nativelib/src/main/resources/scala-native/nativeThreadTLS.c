@@ -36,7 +36,12 @@ void scalanative_assignCurrentThread(JavaThread thread,
     currentNativeThread = nativeThread;
 }
 
-JavaThread scalanative_currentThread() { return currentThread; }
+// Not inlined and volatile: LTO must not merge calls made on both sides of a
+// continuation suspend, the second may run on another thread (#5149).
+NOINLINE JavaThread scalanative_currentThread() {
+    JavaThread volatile thread = currentThread;
+    return thread;
+}
 
 uint64_t scalanative_currentOSThreadId(void) {
 #if defined(_WIN32)
@@ -57,10 +62,11 @@ uint64_t scalanative_currentOSThreadId(void) {
     return 0;
 #endif
 }
-NativeThread scalanative_currentNativeThread() { return currentNativeThread; }
+NOINLINE NativeThread scalanative_currentNativeThread() {
+    NativeThread volatile thread = currentNativeThread;
+    return thread;
+}
 
-// Not inlined and volatile: LTO must not merge calls made on both sides of a
-// continuation suspend, the second may run on another thread (#5149).
 NOINLINE ThreadInfo *scalanative_currentThreadInfo() {
     ThreadInfo *volatile info = &currentThreadInfo;
     return info;

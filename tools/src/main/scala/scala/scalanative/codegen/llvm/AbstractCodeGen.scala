@@ -53,6 +53,24 @@ private[codegen] abstract class AbstractCodeGen(
   generated.sizeHint(1024)
   private val externSigMembers = mutable.Map.empty[nir.Sig, nir.Global.Member]
 
+  /** Native functions that stay inlinable when
+   *  [[CodeGenMetadata.keepsNativeCallsOutOfLine]]: they read no thread-local
+   *  other than through an accessor that is itself never inlined.
+   */
+  private def isInlinableNativeCall(name: String): Boolean =
+    name.startsWith("llvm.") || name.startsWith("scalanative_atomic_") ||
+      name == "__scalanative_loadModule" ||
+      (name.startsWith("scalanative_GC_alloc") && (config.gc match {
+        case build.GC.Immix | build.GC.Commix => true
+        case _                                => false
+      }))
+
+  private def isOutOfLineCall(callee: nir.Global.Member): Boolean =
+    meta.keepsNativeCallsOutOfLine && (callee.sig.unmangled match {
+      case nir.Sig.Extern(name) => !isInlinableNativeCall(name)
+      case _                    => false
+    })
+
   private def isGnu: Boolean = {
     meta.buildConfig.compilerConfig.configuredOrDetectedTriple.env
       .startsWith("gnu")
@@ -1208,6 +1226,7 @@ private[codegen] abstract class AbstractCodeGen(
         str("(")
         rep(args, sep = ", ")(genCallArgument)
         str(")")
+        if (isOutOfLineCall(pointee)) str(" noinline")
         if (unwind eq nir.Next.None) genDbgPosition()
         else {
           str(" to label %")

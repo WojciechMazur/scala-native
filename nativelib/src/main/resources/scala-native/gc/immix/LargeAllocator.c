@@ -272,7 +272,7 @@ void LargeAllocator_Sweep(LargeAllocator *allocator, BlockMeta *blockMeta,
                           (size_t)superblockSize * BLOCK_TOTAL_SIZE - freed);
 }
 
-word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
+NOINLINE word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
     assert(size % ALLOCATION_ALIGNMENT == 0);
     assert(size >= MIN_BLOCK_SIZE);
     // Larger than the heap can grow, and its block count may not even fit in
@@ -289,7 +289,8 @@ word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
             Heap_Collect(heap, &stack, true);
         Heap_ThrowOutOfMemory(heap);
     }
-    LargeAllocator *largeAllocator = &currentMutatorThread->largeAllocator;
+    MutatorThread *self = MutatorThread_current();
+    LargeAllocator *largeAllocator = &self->largeAllocator;
     do {
         uint64_t generation = atomic_load_explicit(&heap->collectionGeneration,
                                                    memory_order_acquire);
@@ -297,7 +298,7 @@ word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
         if (object != NULL) {
             assert(Heap_IsWordInHeap(heap, object));
             largeAllocator->blocksTaken++;
-            Allocator_addAllocatedBytes(&currentMutatorThread->allocator, size);
+            Allocator_addAllocatedBytes(&self->allocator, size);
             MemoryPools_countLive(&MemoryPools_largeAllocatedBytes, size);
             return object;
         }

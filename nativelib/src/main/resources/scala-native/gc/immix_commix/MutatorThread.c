@@ -183,8 +183,12 @@ static void MutatorThread_publishStackTop(MutatorThread *self) {
                           memory_order_release);
 }
 
+// Not inlined and volatile: code inlined into a Scala function must not keep
+// the address of a thread-local, the function may be resumed on another
+// thread after a continuation suspend (#5149).
 NOINLINE MutatorThread *MutatorThread_current(void) {
-    return currentMutatorThread;
+    MutatorThread *volatile self = currentMutatorThread;
+    return self;
 }
 
 void MutatorThread_enterUnmanaged(MutatorThread *self) {

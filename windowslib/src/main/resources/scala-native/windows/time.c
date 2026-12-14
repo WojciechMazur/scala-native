@@ -55,6 +55,17 @@ static __declspec(thread) struct scalanative_tm scalanative_shared_tm_buf;
 static _Thread_local struct scalanative_tm scalanative_shared_tm_buf;
 #endif
 
+// Not inlined where the caller may be resumed on another thread after a
+// continuation suspend, see SN_THREAD_LOCAL in nativelib's ThreadUtil.h
+#ifdef SCALANATIVE_THREAD_LOCALS_OUT_OF_LINE
+__attribute__((noinline))
+#endif
+static struct scalanative_tm *
+scalanative_shared_tm(void) {
+    struct scalanative_tm *volatile buf = &scalanative_shared_tm_buf;
+    return buf;
+}
+
 static void scalanative_tm_init(struct scalanative_tm *scala_tm,
                                 struct tm *tm) {
     scala_tm->tm_sec = tm->tm_sec;
@@ -108,7 +119,7 @@ struct scalanative_tm *scalanative_gmtime_s(const time_t *clock,
 }
 
 struct scalanative_tm *scalanative_gmtime(const time_t *clock) {
-    return scalanative_gmtime_s(clock, &scalanative_shared_tm_buf);
+    return scalanative_gmtime_s(clock, scalanative_shared_tm());
 }
 
 struct scalanative_tm *scalanative_localtime_s(const time_t *clock,
@@ -122,7 +133,7 @@ struct scalanative_tm *scalanative_localtime_s(const time_t *clock,
 
 struct scalanative_tm *scalanative_localtime(const time_t *clock) {
     // NULL for a time the CRT cannot convert, like localtime()
-    return scalanative_localtime_s(clock, &scalanative_shared_tm_buf);
+    return scalanative_localtime_s(clock, scalanative_shared_tm());
 }
 
 time_t scalanative_mktime(struct scalanative_tm *result) {

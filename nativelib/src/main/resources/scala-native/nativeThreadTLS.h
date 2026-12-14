@@ -46,7 +46,8 @@ typedef struct ThreadInfo {
 #endif
 } ThreadInfo;
 
-extern SN_ThreadLocal ThreadInfo currentThreadInfo;
+SN_THREAD_LOCAL_DECLARE(ThreadInfo, currentThreadInfo);
+#define currentThreadInfo SN_THREAD_LOCAL(currentThreadInfo)
 
 void scalanative_assignCurrentThread(JavaThread thread,
                                      NativeThread nativeThread);

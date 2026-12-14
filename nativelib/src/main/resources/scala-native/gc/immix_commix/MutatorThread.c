@@ -184,14 +184,7 @@ static void MutatorThread_publishStackTop(MutatorThread *self) {
 }
 
 NOINLINE MutatorThread *MutatorThread_current(void) {
-#ifdef SCALANATIVE_THREAD_LOCALS_OUT_OF_LINE
-    // Volatile: LTO must not merge calls made on both sides of a continuation
-    // suspend, see MutatorThread_inScalaFrame
-    MutatorThread *volatile self = currentMutatorThread;
-    return self;
-#else
     return currentMutatorThread;
-#endif
 }
 
 void MutatorThread_enterUnmanaged(MutatorThread *self) {

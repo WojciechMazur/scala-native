@@ -30,11 +30,16 @@
 #endif
 #endif
 
-SN_ThreadLocal void *current = 0;
-SN_ThreadLocal void *end = 0;
-static SN_ThreadLocal bool externalRegistered;
-static SN_ThreadLocal GC_MutatorThreadState executionState =
-    GC_MutatorThreadState_Managed;
+SN_THREAD_LOCAL_DEFINE_AS(SN_ThreadLocal, static, void *, current, 0);
+#define current SN_THREAD_LOCAL(current)
+SN_THREAD_LOCAL_DEFINE_AS(SN_ThreadLocal, static, void *, end, 0);
+#define end SN_THREAD_LOCAL(end)
+SN_THREAD_LOCAL_DEFINE_AS(SN_ThreadLocal, static, bool, externalRegistered,
+                          false);
+#define externalRegistered SN_THREAD_LOCAL(externalRegistered)
+SN_THREAD_LOCAL_DEFINE_AS(SN_ThreadLocal, static, GC_MutatorThreadState,
+                          executionState, GC_MutatorThreadState_Managed);
+#define executionState SN_THREAD_LOCAL(executionState)
 
 #define EMERGENCY_BLOCK_SIZE (32 * 1024)
 

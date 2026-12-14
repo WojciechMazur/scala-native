@@ -53,23 +53,20 @@ private[codegen] abstract class AbstractCodeGen(
   generated.sizeHint(1024)
   private val externSigMembers = mutable.Map.empty[nir.Sig, nir.Global.Member]
 
-  /** Native functions that stay inlinable when
-   *  [[CodeGenMetadata.keepsNativeCallsOutOfLine]]: they read no thread-local
-   *  other than through an accessor that is itself never inlined.
+  /** Whether LTO may inline a native function into this call, as annotated on
+   *  its extern declaration. Applies to the call: it also overrides what the
+   *  function's definition asks for.
    */
-  private def isInlinableNativeCall(name: String): Boolean =
-    name.startsWith("llvm.") || name.startsWith("scalanative_atomic_") ||
-      name == "__scalanative_loadModule" ||
-      (name.startsWith("scalanative_GC_alloc") && (config.gc match {
-        case build.GC.Immix | build.GC.Commix => true
-        case _                                => false
-      }))
-
-  private def isOutOfLineCall(callee: nir.Global.Member): Boolean =
-    meta.keepsNativeCallsOutOfLine && (callee.sig.unmangled match {
-      case nir.Sig.Extern(name) => !isInlinableNativeCall(name)
-      case _                    => false
-    })
+  private def nativeCallInlining(callee: nir.Global.Member): String =
+    env.get(callee) match {
+      case Some(nir.Defn.Declare(attrs, _, _)) if attrs.isExtern =>
+        attrs.inlineHint match {
+          case nir.Attr.NoInline     => " noinline"
+          case nir.Attr.AlwaysInline => " alwaysinline"
+          case _                     => ""
+        }
+      case _ => ""
+    }
 
   private def isGnu: Boolean = {
     meta.buildConfig.compilerConfig.configuredOrDetectedTriple.env
@@ -1226,7 +1223,7 @@ private[codegen] abstract class AbstractCodeGen(
         str("(")
         rep(args, sep = ", ")(genCallArgument)
         str(")")
-        if (isOutOfLineCall(pointee)) str(" noinline")
+        str(nativeCallInlining(pointee))
         if (unwind eq nir.Next.None) genDbgPosition()
         else {
           str(" to label %")

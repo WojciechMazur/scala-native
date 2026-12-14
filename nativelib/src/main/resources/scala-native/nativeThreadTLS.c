@@ -26,9 +26,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-SN_ThreadLocal JavaThread currentThread = NULL;
-SN_ThreadLocal NativeThread currentNativeThread = NULL;
-SN_ThreadLocal ThreadInfo currentThreadInfo = {0};
+SN_THREAD_LOCAL_DEFINE_AS(SN_ThreadLocal, static, JavaThread, currentThread,
+                          NULL);
+#define currentThread SN_THREAD_LOCAL(currentThread)
+SN_THREAD_LOCAL_DEFINE_AS(SN_ThreadLocal, static, NativeThread,
+                          currentNativeThread, NULL);
+#define currentNativeThread SN_THREAD_LOCAL(currentNativeThread)
+SN_THREAD_LOCAL_DEFINE_AS(SN_ThreadLocal, , ThreadInfo, currentThreadInfo, {0});
 
 void scalanative_assignCurrentThread(JavaThread thread,
                                      NativeThread nativeThread) {
@@ -36,24 +40,7 @@ void scalanative_assignCurrentThread(JavaThread thread,
     currentNativeThread = nativeThread;
 }
 
-// A Scala function may be resumed on another thread after a continuation
-// suspend. With LTO its reads of thread-locals are kept out of line and
-// opaque, otherwise they could be inlined into it or merged across the
-// suspend (#5149).
-#ifdef SCALANATIVE_THREAD_LOCALS_OUT_OF_LINE
-#define THREAD_LOCAL_GETTER NOINLINE
-static inline void *opaque(void *value) {
-    void *volatile result = value;
-    return result;
-}
-#else
-#define THREAD_LOCAL_GETTER
-#define opaque(value) (value)
-#endif
-
-THREAD_LOCAL_GETTER JavaThread scalanative_currentThread() {
-    return opaque(currentThread);
-}
+JavaThread scalanative_currentThread() { return currentThread; }
 
 uint64_t scalanative_currentOSThreadId(void) {
 #if defined(_WIN32)
@@ -74,13 +61,9 @@ uint64_t scalanative_currentOSThreadId(void) {
     return 0;
 #endif
 }
-THREAD_LOCAL_GETTER NativeThread scalanative_currentNativeThread() {
-    return opaque(currentNativeThread);
-}
+NativeThread scalanative_currentNativeThread() { return currentNativeThread; }
 
-THREAD_LOCAL_GETTER ThreadInfo *scalanative_currentThreadInfo() {
-    return opaque(&currentThreadInfo);
-}
+ThreadInfo *scalanative_currentThreadInfo() { return &currentThreadInfo; }
 
 size_t scalanative_mainThreadMaxStackSize() {
     static size_t computed = -1;

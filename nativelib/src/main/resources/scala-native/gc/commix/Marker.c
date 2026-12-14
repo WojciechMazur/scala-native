@@ -81,7 +81,8 @@ typedef struct {
 
 /* Marking runs on GC threads even in single-threaded builds, so this is
  * always thread-local. */
-static _Thread_local MarkOverflow overflow;
+SN_THREAD_LOCAL_DEFINE_AS(_Thread_local, static, MarkOverflow, overflow, {0});
+#define overflow SN_THREAD_LOCAL(overflow)
 
 static void Marker_pushOverflow(Object *object) {
     if (overflow.size == overflow.capacity) {

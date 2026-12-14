@@ -31,6 +31,37 @@
 #endif
 #endif // SCALANATIVE_MULTITHREADING_ENABLED
 
+/* Thread-locals of the runtime.
+ *
+ * A Scala function may be resumed on another thread after a continuation
+ * suspend, while LLVM computes the address of a thread-local only once per
+ * function. C code inlined into such a function by LTO would keep using the
+ * thread-local of the thread the function started on (#5149). In these builds
+ * the address is taken in a function that is never inlined; other builds
+ * access the variable directly.
+ *
+ *   SN_THREAD_LOCAL_DECLARE(int, depth);          // in a header, if shared
+ *   SN_THREAD_LOCAL_DEFINE_AS(SN_ThreadLocal, static, int, depth, 0);
+ *   #define depth SN_THREAD_LOCAL(depth)           // then used as a variable
+ */
+#ifdef SCALANATIVE_THREAD_LOCALS_OUT_OF_LINE
+#define SN_THREAD_LOCAL_DECLARE(type, name) type *name##_threadLocal(void)
+// Volatile: calls on both sides of a suspend must not be merged
+#define SN_THREAD_LOCAL_DEFINE_AS(threadLocal, linkage, type, name, ...)       \
+    static threadLocal type name##_storage = __VA_ARGS__;                      \
+    linkage __attribute__((noinline)) type *name##_threadLocal(void) {         \
+        type *volatile address = &name##_storage;                              \
+        return address;                                                        \
+    }
+#define SN_THREAD_LOCAL(name) (*name##_threadLocal())
+#else
+#define SN_THREAD_LOCAL_DECLARE(type, name)                                    \
+    extern SN_ThreadLocal type name##_storage
+#define SN_THREAD_LOCAL_DEFINE_AS(threadLocal, linkage, type, name, ...)       \
+    linkage threadLocal type name##_storage = __VA_ARGS__
+#define SN_THREAD_LOCAL(name) name##_storage
+#endif
+
 typedef void *(*routine_fn)(void *);
 #ifdef _WIN32
 typedef HANDLE thread_t;

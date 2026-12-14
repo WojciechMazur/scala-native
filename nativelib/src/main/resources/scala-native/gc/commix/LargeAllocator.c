@@ -232,7 +232,7 @@ static void LargeAllocator_waitForSweep(Heap *heap) {
     }
 }
 
-NOINLINE word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
+word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
 
     assert(size % ALLOCATION_ALIGNMENT == 0);
     assert(size >= MIN_BLOCK_SIZE);
@@ -252,8 +252,7 @@ NOINLINE word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
         LargeAllocator_waitForSweep(heap);
         Heap_ThrowOutOfMemory(heap);
     }
-    MutatorThread *self = MutatorThread_inScalaFrame();
-    LargeAllocator *largeAllocator = &self->largeAllocator;
+    LargeAllocator *largeAllocator = &currentMutatorThread->largeAllocator;
     bool clearSoft = false;
     // Retry the full recovery sequence (lazy sweep, collect, lazy sweep, grow)
     // until an allocation succeeds or Heap_Grow exits with OOM. A single
@@ -266,7 +265,7 @@ NOINLINE word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
         done:
             assert(object != NULL);
             assert(Heap_IsWordInHeap(heap, (word_t *)object));
-            Allocator_addAllocatedBytes(&self->allocator, size);
+            Allocator_addAllocatedBytes(&currentMutatorThread->allocator, size);
             MemoryPools_countLive(&MemoryPools_largeAllocatedBytes, size);
             return object;
         }

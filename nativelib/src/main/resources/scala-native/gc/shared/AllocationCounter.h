@@ -18,7 +18,8 @@ typedef struct AllocationCounter {
     bool registered;
 } AllocationCounter;
 
-extern SN_ThreadLocal AllocationCounter AllocationCounter_current;
+SN_THREAD_LOCAL_DECLARE(AllocationCounter, AllocationCounter_current);
+#define AllocationCounter_current SN_THREAD_LOCAL(AllocationCounter_current)
 
 // Only the owning thread writes its counter
 static inline void AllocationCounter_add(size_t bytes) {

@@ -21,12 +21,7 @@ private[scalanative] class Metadata(
    *  emitted to a file. Files generated with other facts are not reused, see
    *  IncrementalCodeGenContext.
    */
-  def emissionFacts: Seq[Any] =
-    Seq(keepFramePointers, keepsNativeCallsOutOfLine)
-
-  /** See `build.LLVM.keepsThreadLocalsOutOfLine` */
-  final val keepsNativeCallsOutOfLine: Boolean =
-    build.LLVM.keepsThreadLocalsOutOfLine(buildConfig, analysis)
+  def emissionFacts: Seq[Any] = Seq(keepFramePointers)
 
   final val usesLockWords = platform.isMultithreadingEnabled
   val lockWordType = if (usesLockWords) Some(nir.Type.Ptr) else None

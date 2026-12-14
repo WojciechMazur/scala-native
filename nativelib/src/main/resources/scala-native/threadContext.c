@@ -5,14 +5,26 @@
  * gc/shared/ThreadContext.h. */
 
 #ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+// Returned by `enter` when the caller already had the context of this thread
+// in the register: it is Scala code, or runtime code called from it. The
+// function may be suspended and resumed on another thread before it returns,
+// so `leave` must not bring that value back.
+static char reloadOnLeave;
+
 size_t scalanative_threadContext_enter(void) {
-    size_t caller = (size_t)ThreadContext_get();
-    ThreadContext_reload();
-    return caller;
+    void *caller = ThreadContext_get();
+    void *context = scalanative_GC_threadContext();
+    ThreadContext_set(context);
+    if (context != NULL && caller == context)
+        return (size_t)&reloadOnLeave;
+    return (size_t)caller;
 }
 
 void scalanative_threadContext_leave(size_t caller) {
-    ThreadContext_set((void *)caller);
+    if (caller == (size_t)&reloadOnLeave)
+        ThreadContext_reload();
+    else
+        ThreadContext_set((void *)caller);
 }
 #else
 size_t scalanative_threadContext_enter(void) { return 0; }

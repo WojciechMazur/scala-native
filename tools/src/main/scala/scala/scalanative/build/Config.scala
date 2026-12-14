@@ -249,6 +249,57 @@ sealed trait Config {
     else None
   }
 
+  /** Attributes of generated functions in LTO builds that reserve
+   *  [[threadContextRegister]]: the linker, which generates their code, does
+   *  not see the compiler flag.
+   *
+   *  With SCALANATIVE_THREAD_CONTEXT_MATCH_TARGET=1 they also get the target
+   *  CPU and features that clang gives C functions. Since LLVM 22
+   *  `always_inline` is honoured only for callers with compatible target
+   *  features, so without them the allocation fast path stays a call.
+   */
+  private[scalanative] lazy val threadContextFunctionAttributes
+      : Option[String] =
+    threadContextRegister.map { register =>
+      val reserve = s"+reserve-$register"
+      def matched: Option[String] =
+        if (!sys.env
+              .get("SCALANATIVE_THREAD_CONTEXT_MATCH_TARGET")
+              .contains("1"))
+          None
+        else
+          scala.util
+            .Try {
+              import scala.sys.process._
+              val command = Seq(
+                clang.toAbsolutePath.toString,
+                "-x",
+                "c",
+                "-",
+                "-S",
+                "-emit-llvm"
+              ) ++
+                Seq("-o", "-", s"-ffixed-$register") ++
+                compilerConfig.targetTriple.toSeq.flatMap(Seq("-target", _))
+              val source =
+                new java.io.ByteArrayInputStream("void f(void) {}".getBytes())
+              val ir = (Process(command) #< source).!!(ProcessLogger(_ => ()))
+              def attribute(name: String) =
+                (s"\"$name\"=\"([^\"]*)\"").r
+                  .findFirstMatchIn(ir)
+                  .map(_.group(1))
+              val features = attribute("target-features")
+                .filter(_.contains(reserve))
+                .map(features => s"\"target-features\"=\"$features\"")
+              val cpu =
+                attribute("target-cpu").map(cpu => s"\"target-cpu\"=\"$cpu\" ")
+              features.map(cpu.getOrElse("") + _)
+            }
+            .toOption
+            .flatten
+      matched.getOrElse(s"\"target-features\"=\"$reserve\"")
+    }
+
   // see https://no-color.org/
   private[scalanative] lazy val noColor: Boolean = sys.env.contains("NO_COLOR")
 

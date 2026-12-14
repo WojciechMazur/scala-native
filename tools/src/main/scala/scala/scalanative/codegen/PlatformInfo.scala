@@ -13,7 +13,8 @@ private[scalanative] case class PlatformInfo(
     alignmentOf64BitPrimitives: Int,
     // See Config.threadContextRegister
     threadContextRegister: Option[String] = None,
-    usesLTO: Boolean = false
+    // See Config.threadContextFunctionAttributes, set in LTO builds
+    threadContextFunctionAttributes: Option[String] = None
 ) {
   val sizeOfPtr = if (is32Bit) 4 else 8
   val sizeOfPtrBits = sizeOfPtr * 8
@@ -31,7 +32,9 @@ private[scalanative] object PlatformInfo {
       config.compilerConfig.configuredOrDetectedTriple
     ),
     threadContextRegister = config.threadContextRegister,
-    usesLTO = config.compilerConfig.lto != scala.scalanative.build.LTO.None
+    threadContextFunctionAttributes =
+      if (config.compilerConfig.lto == scala.scalanative.build.LTO.None) None
+      else config.threadContextFunctionAttributes
   )
 
   /** Only the i386 System V ABI aligns i64 and f64 to 4 bytes. */

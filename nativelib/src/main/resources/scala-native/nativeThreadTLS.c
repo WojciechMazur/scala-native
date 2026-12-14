@@ -26,9 +26,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-SN_ThreadLocal JavaThread currentThread = NULL;
-SN_ThreadLocal NativeThread currentNativeThread = NULL;
-SN_ThreadLocal ThreadInfo currentThreadInfo = {0};
+#define currentThread (ThreadContext_current()->currentThread)
+#define currentNativeThread (ThreadContext_current()->currentNativeThread)
 
 void scalanative_assignCurrentThread(JavaThread thread,
                                      NativeThread nativeThread) {

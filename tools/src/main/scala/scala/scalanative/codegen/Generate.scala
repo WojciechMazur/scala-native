@@ -101,58 +101,36 @@ private[codegen] object Generate {
         val exc = nir.Val.Local(fresh(), nir.Rt.Throwable)
         nir.Next.Unwind(exc, nir.Next.Label(handler, Seq(exc)))
       }
-      withThreadContext(
-        body(unwind) ++ Seq(
-          nir.Inst.Ret(nir.Val.Int(0)),
-          nir.Inst.Label(handler, Seq(exc)),
-          nir.Inst.Let(
-            thread,
-            nir.Op.Call(JavaThreadCurrentThreadSig, nir.Val.Global(JavaThreadCurrentThread, nir.Type.Ptr), Seq()),
-            nir.Next.None
+      body(unwind) ++ Seq(
+        nir.Inst.Ret(nir.Val.Int(0)),
+        nir.Inst.Label(handler, Seq(exc)),
+        nir.Inst.Let(
+          thread,
+          nir.Op.Call(JavaThreadCurrentThreadSig, nir.Val.Global(JavaThreadCurrentThread, nir.Type.Ptr), Seq()),
+          nir.Next.None
+        ),
+        nir.Inst.Let(
+          ueh,
+          nir.Op.Call(
+            JavaThreadGetUEHSig,
+            nir.Val.Global(JavaThreadGetUEH, nir.Type.Ptr),
+            Seq(nir.Val.Local(thread, JavaThreadRef))
           ),
-          nir.Inst.Let(
-            ueh,
-            nir.Op.Call(
-              JavaThreadGetUEHSig,
-              nir.Val.Global(JavaThreadGetUEH, nir.Type.Ptr),
-              Seq(nir.Val.Local(thread, JavaThreadRef))
-            ),
-            nir.Next.None
+          nir.Next.None
+        ),
+        nir.Inst.Let(
+          fresh(),
+          nir.Op.Call(
+            RuntimeExecuteUEHSig,
+            nir.Val.Global(RuntimeExecuteUEH, nir.Type.Ptr),
+            Seq(nir.Val.Null, nir.Val.Local(ueh, JavaThreadUEHRef), nir.Val.Local(thread, JavaThreadRef), exc)
           ),
-          nir.Inst.Let(
-            fresh(),
-            nir.Op.Call(
-              RuntimeExecuteUEHSig,
-              nir.Val.Global(RuntimeExecuteUEH, nir.Type.Ptr),
-              Seq(nir.Val.Null, nir.Val.Local(ueh, JavaThreadUEHRef), nir.Val.Local(thread, JavaThreadRef), exc)
-            ),
-            nir.Next.None
-          ),
-          nir.Inst.Let(nir.Op.Call(ThreadBootstrapFailedSig, ThreadBootstrapFailed, Seq.empty), nir.Next.None),
-          nir.Inst.Ret(nir.Val.Int(1))
-        )
+          nir.Next.None
+        ),
+        nir.Inst.Let(nir.Op.Call(ThreadBootstrapFailedSig, ThreadBootstrapFailed, Seq.empty), nir.Next.None),
+        nir.Inst.Ret(nir.Val.Int(1))
       )
     }
-
-    /* See Config.threadContextRegister. The context of the thread exists once
-     * the GC is initialized; the register is given back to the C caller. */
-    private def withThreadContext(insts: Seq[nir.Inst])(implicit fresh: nir.Fresh): Seq[nir.Inst] =
-      if (meta.platform.threadContextRegister.isEmpty) insts
-      else {
-        val saved = nir.Val.Local(fresh(), nir.Type.Size)
-        def enter(id: nir.Local) =
-          nir.Inst.Let(id, nir.Op.Call(EnterThreadContextSig, EnterThreadContext, Nil), nir.Next.None)
-        insts.head +: enter(saved.id) +: insts.tail.flatMap {
-          case inst @ nir.Inst.Let(_, nir.Op.Call(_, Init, _), _) =>
-            Seq(inst, enter(fresh()))
-          case ret: nir.Inst.Ret =>
-            Seq(
-              nir.Inst.Let(nir.Op.Call(LeaveThreadContextSig, LeaveThreadContext, Seq(saved)), nir.Next.None),
-              ret
-            )
-          case inst => Seq(inst)
-        }
-      }
 
     /* Generate class initializers to handle class instantiated using reflection */
     private def genClassInitializersCalls(

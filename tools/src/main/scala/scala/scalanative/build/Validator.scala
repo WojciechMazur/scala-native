@@ -73,10 +73,10 @@ private[build] object Validator {
 
   // throws if a thread context register is asked for where there is none
   private def validateThreadContextRegister(config: Config): Config = {
-    if (Discover.threadContextRegister)
+    if (Discover.threadContextRegister.contains(true))
       config.threadContextRegisterSupport.left.foreach { reason =>
         throw new BuildException(
-          s"SCALANATIVE_THREAD_CONTEXT_REGISTER is set, but $reason."
+          s"SCALANATIVE_THREAD_CONTEXT_REGISTER requires a thread context register, but $reason."
         )
       }
     config

@@ -529,9 +529,13 @@ private[scalanative] object LLVM {
     config.compilerConfig.lto match {
       case LTO.None => Seq.empty
       // Inlined C/C++ could reuse a TLS address across a continuation suspend,
-      // reading the old carrier's state after a virtual thread migrates.
+      // reading the old carrier's state after a virtual thread migrates. With
+      // a thread context register the runtime does not address its state
+      // through thread-locals, and generated code keeps calls of other native
+      // functions out of line, see AbstractCodeGen.keepsNativeCallOutOfLine.
       case _
-          if isNativeSource && config.compilerConfig.multithreadingSupport && usesContinuations =>
+          if isNativeSource && config.compilerConfig.multithreadingSupport &&
+            usesContinuations && config.threadContextRegister.isEmpty =>
         Seq("-fno-lto")
       case lto => Seq(s"-flto=${lto.name}")
     }

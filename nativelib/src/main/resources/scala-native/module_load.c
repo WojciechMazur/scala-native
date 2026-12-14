@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "gc/shared/ScalaNativeGC.h"
 #include "gc/shared/ThreadUtil.h"
+#include "threadContext.h"
 #include "objectHeader.h"
 
 #ifdef WIN32
@@ -38,8 +39,8 @@ typedef struct InitializationContext {
     ModuleRef instance;
     struct InitializationContext *previous;
 } InitializationContext;
-static SN_ThreadLocal InitializationContext *currentInitializationContext =
-    NULL;
+#define currentInitializationContext                                           \
+    (ThreadContext_current()->moduleInitialization)
 
 // Module instances are aligned pointers. Tag the otherwise stack-local
 // context so readers never need to dereference it to distinguish it from an
@@ -95,7 +96,8 @@ scalanative_swapModuleInitializationContext(void *initializationContext) {
 }
 
 // Set while the thread runs the managed wait, which can itself load modules.
-static SN_ThreadLocal bool awaitingInitialization = false;
+#define awaitingInitialization                                                 \
+    (ThreadContext_current()->awaitingModuleInitialization)
 
 bool scalanative_setAwaitingModuleInitialization(bool value) {
     bool previous = awaitingInitialization;

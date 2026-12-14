@@ -7,6 +7,7 @@
 #include "string_constants.h"
 #include "unwind.h"
 #include "externalThreads.h"
+#include "threadContext.h"
 #include "externalThreadGC.h"
 #define SCALANATIVE_EXCEPTIONS_EXPORT
 #include "exceptions.h"
@@ -73,7 +74,8 @@ GetExceptionWrapper(_Unwind_Exception *unwindException) {
                                 offsetof(ExceptionWrapper, unwindException));
 }
 
-static _Thread_local ExceptionWrapper fallbackExceptionWrapper;
+SN_THREAD_STATE_DEFINE(ExceptionWrapper, fallbackExceptionWrapper);
+#define fallbackExceptionWrapper SN_THREAD_STATE(fallbackExceptionWrapper)
 
 /* An exception thrown into host code by scalanative_leave_managed_and_throw.
  * Each thread keeps those in flight or handled by a host catch block, the
@@ -85,7 +87,7 @@ typedef struct HostException {
     struct HostException *next;
 } HostException;
 
-static _Thread_local HostException *hostExceptions = NULL;
+#define hostExceptions (ThreadContext_current()->hostExceptions)
 
 static void unlinkHostException(HostException *exception) {
     for (HostException **link = &hostExceptions; *link != NULL;

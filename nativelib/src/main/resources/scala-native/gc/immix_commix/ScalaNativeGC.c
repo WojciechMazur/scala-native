@@ -318,4 +318,16 @@ void scalanative_GC_yield() {
 #endif
 }
 
+// For tests: whether `object` is what the allocator of the current thread
+// handed out last. Never inlined, so it is right also where a caller resumed
+// on another thread would not be (#5149).
+NOINLINE bool
+scalanative_GC_debug_isLastAllocationOfCurrentThread(void *object) {
+    MutatorThread *thread = currentMutatorThread;
+    if (thread == NULL)
+        return false;
+    uintptr_t cursor = (uintptr_t)thread->allocator.cursor;
+    return cursor > (uintptr_t)object && cursor - (uintptr_t)object <= 128;
+}
+
 #endif // SCALANATIVE_GC_IMMIX || SCALANATIVE_GC_COMMIX

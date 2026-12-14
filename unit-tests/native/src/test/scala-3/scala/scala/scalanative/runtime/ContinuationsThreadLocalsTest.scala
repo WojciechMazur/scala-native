@@ -128,11 +128,13 @@ object ContinuationsThreadLocalsTest:
   final class Link(val previous: Link)
 
   @extern private object ImmixState:
-    @name("scalanative_GC_isLastAllocationOfCurrentThread")
+    @name("scalanative_GC_debug_isLastAllocationOfCurrentThread")
     def isLastAllocationOfCurrentThread(obj: AnyRef): Boolean = extern
 
   private inline def allocatedByThisThread(obj: AnyRef): Boolean =
-    !LinktimeInfo.gc.isImmix || ImmixState.isLastAllocationOfCurrentThread(obj)
+    if LinktimeInfo.gc.isImmix || LinktimeInfo.gc.isCommix then
+      ImmixState.isLastAllocationOfCurrentThread(obj)
+    else true
 
   // Inlined and unguarded, so the reads on both sides of a suspend share a
   // frame and the optimizer is free to merge them.

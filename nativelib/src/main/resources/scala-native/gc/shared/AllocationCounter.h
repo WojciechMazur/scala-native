@@ -9,16 +9,11 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "shared/ThreadUtil.h"
+#include "threadContext.h"
 #include "shared/ScalaNativeGC.h"
 #include "shared/GCConfig.h"
 
-typedef struct AllocationCounter {
-    atomic_uint_least64_t bytes;
-    struct AllocationCounter *next;
-    bool registered;
-} AllocationCounter;
-
-extern SN_ThreadLocal AllocationCounter AllocationCounter_current;
+#define AllocationCounter_current (ThreadContext_current()->allocationCounter)
 
 // Only the owning thread writes its counter
 static inline void AllocationCounter_add(size_t bytes) {

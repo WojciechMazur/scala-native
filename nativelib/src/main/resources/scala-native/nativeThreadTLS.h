@@ -5,48 +5,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "gc/shared/ThreadUtil.h"
-
-typedef void *JavaThread;
-typedef void *NativeThread;
+#include "threadContext.h"
 
 #ifndef _WIN32
 #define SCALANATIVE_THREAD_ALT_STACK
 #endif
 
-typedef struct ThreadInfo {
-    // Currently available stack size, might be less the maxStackSize if the
-    // memory was not yet commited
-    size_t stackSize;
-    // Equals to either stackSize passed from Scala on ThreadInfo.init or detect
-    // system default soft limit for stack size for main thread
-    size_t maxStackSize;
-    void *stackTop;    // highest stack address
-    void *stackBottom; // lowest stack address
-    void *stackGuardPage;
-    bool isMainThread;
-    /* Is thread fully initialized and can start executing tasks */
-    bool isInitialized;
-    /* Set by the SO handler; thrown later from StackOverflowGuards_check so
-     * exception unwind runs outside the signal/VEH context. */
-    bool pendingStackOverflowException;
-#ifndef _WIN32
-    void *signalHandlerStack;
-    size_t signalHandlerStackSize;
-#endif
-    /* Lowest address that is inaccessible together with stackGuardPage and
-     * made accessible with it on a stack overflow; NULL when only that page
-     * is. Set for the stacks of continuations. */
-    void *stackGuardLow;
-    /* The guard was made accessible by a stack overflow and not yet
-     * protected again. Outlives pendingStackOverflowException. */
-    bool stackGuardOpen;
-#ifdef _WIN32
-    /* Page armed below a pending stack overflow, see stackOverflowGuards.c. */
-    void *lastResortGuard;
-#endif
-} ThreadInfo;
-
-extern SN_ThreadLocal ThreadInfo currentThreadInfo;
+#define currentThreadInfo (ThreadContext_current()->threadInfo)
 
 void scalanative_assignCurrentThread(JavaThread thread,
                                      NativeThread nativeThread);

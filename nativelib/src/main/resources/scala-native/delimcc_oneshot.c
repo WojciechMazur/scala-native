@@ -49,17 +49,7 @@
 #include "nativeThreadTLS.h"
 #include "stackOverflowGuards.h"
 #include "gc/shared/GCHooks.h"
-#include "gc/shared/ThreadContext.h"
-
-// A switch leaves the thread context register alone: it keeps the context of
-// the thread that switches, and no frame may bring back an older value.
-#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
-#define CONTEXT_REGISTER_X28
-#define CONTEXT_REGISTER_R15
-#else
-#define CONTEXT_REGISTER_X28 "x28",
-#define CONTEXT_REGISTER_R15 "r15",
-#endif
+#include "threadContext.h"
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -204,6 +194,9 @@ struct Coroutine {
     void *threadBottom; // of a THREAD coroutine, as the collector knows it
     void *mapping;      // start of the stack mapping this struct lives in
     StackBounds bounds;
+    // ThreadContext.entryDepth while this stack does not run, and what it was
+    // at the boundary that started this coroutine.
+    uintptr_t entryDepth, entryBase;
     // ThreadInfo.pendingStackOverflowException while this stack does not run.
     bool pendingOverflow;
     // ThreadInfo.stackGuardOpen while this stack does not run.
@@ -237,7 +230,7 @@ typedef struct ThreadState {
 
 // On the heap: it has to outlive the thread-local block for the cleanup
 // that runs when the thread exits.
-static SN_ThreadLocal ThreadState *threadState;
+#define threadState (ThreadContext_current()->continuations)
 
 #ifdef _WIN32
 static void WINAPI releaseThreadState(void *state);
@@ -703,6 +696,14 @@ static void prepareControlState(void **sp) {
 #define FRAME_FP 0
 // x18 is reserved by the platform on Apple and Android (shadow call stack);
 // elsewhere it is an ordinary register that the switch does not preserve.
+// A switch leaves the thread context register alone, see threadContext.h: it
+// is neither saved for the stack that is left nor clobbered.
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+#define CONTEXT_REGISTER
+#else
+#define CONTEXT_REGISTER "x28",
+#endif
+
 #if defined(__APPLE__) || defined(__ANDROID__)
 #define PLATFORM_REGISTER
 #else
@@ -712,31 +713,31 @@ static inline __attribute__((always_inline)) void switchStacks(void **saveSp,
                                                                void *loadSp) {
     register void **save __asm__("x0") = saveSp;
     register void *load __asm__("x1") = loadSp;
-    __asm__ volatile(
-        "adr x9, 1f\n"
-        "mrs x10, fpcr\n"
-        "stp x29, x9, [sp, #-144]!\n"
-        "str x10, [sp, #16]\n"
-        "mov x9, sp\n"
-        "str x9, [x0]\n"
-        "mov sp, x1\n"
-        "ldr x10, [sp, #16]\n"
-        "mrs x11, fpcr\n"
-        "cmp x10, x11\n"
-        "b.eq 2f\n"
-        "msr fpcr, x10\n" // slow, and rarely needed
-        "2: ldp x29, x9, [sp], #144\n"
-        "br x9\n"
-        "1: hint #36\n" // bti j
-        : "+r"(save), "+r"(load)
-        :
-        : PLATFORM_REGISTER "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9",
-          "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20",
-          "x21", "x22", "x23", "x24", "x25", "x26", "x27",
-          CONTEXT_REGISTER_X28 "x30", "v0", "v1", "v2", "v3", "v4", "v5", "v6",
-          "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16",
-          "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26",
-          "v27", "v28", "v29", "v30", "v31", "cc", "memory");
+    __asm__ volatile("adr x9, 1f\n"
+                     "mrs x10, fpcr\n"
+                     "stp x29, x9, [sp, #-144]!\n"
+                     "str x10, [sp, #16]\n"
+                     "mov x9, sp\n"
+                     "str x9, [x0]\n"
+                     "mov sp, x1\n"
+                     "ldr x10, [sp, #16]\n"
+                     "mrs x11, fpcr\n"
+                     "cmp x10, x11\n"
+                     "b.eq 2f\n"
+                     "msr fpcr, x10\n" // slow, and rarely needed
+                     "2: ldp x29, x9, [sp], #144\n"
+                     "br x9\n"
+                     "1: hint #36\n" // bti j
+                     : "+r"(save), "+r"(load)
+                     :
+                     : PLATFORM_REGISTER "x2", "x3", "x4", "x5", "x6", "x7",
+                       "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
+                       "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24",
+                       "x25", "x26", "x27", CONTEXT_REGISTER "x30", "v0", "v1",
+                       "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10",
+                       "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18",
+                       "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26",
+                       "v27", "v28", "v29", "v30", "v31", "cc", "memory");
 }
 
 static void prepareControlState(void **sp) {
@@ -827,10 +828,10 @@ static inline __attribute__((always_inline)) void switchStacks(void **saveSp,
                      : "+r"(save), "+r"(load)
                      :
                      : "rax", "rbx", "rcx", "rdx", "r8", "r9", "r10", "r11",
-                       "r12", "r13", "r14", CONTEXT_REGISTER_R15 "xmm0", "xmm1",
-                       "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8",
-                       "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14",
-                       "xmm15", "cc", "memory");
+                       "r12", "r13", "r14", "r15", "xmm0", "xmm1", "xmm2",
+                       "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9",
+                       "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+                       "cc", "memory");
 }
 
 // The control words come first, then the frame pointer and the address.
@@ -1156,10 +1157,9 @@ static void removeRoots(Coroutine *coroutine) {
 // First thing a coroutine does when it gets control. The switch stored the
 // callee-saved registers of `from` on its stack, above its saved sp.
 static ThreadState *arrive(Coroutine *self) {
-    // The stack may have last run on another thread.
-    ThreadContext_reload();
     ThreadState *thread = currentThread();
     thread->current = self;
+    ThreadContext_current()->entryDepth = self->entryDepth;
     applyBounds(thread, self);
     scalanative_StackOverflowGuards_setPending(thread->info,
                                                self->pendingOverflow);
@@ -1188,6 +1188,7 @@ switchTo(ThreadState *thread, Coroutine *self, Coroutine *target) {
         captureBounds(thread, self);
     self->pendingOverflow = thread->info->pendingStackOverflowException;
     self->guardOpen = thread->info->stackGuardOpen;
+    self->entryDepth = ThreadContext_current()->entryDepth;
     target->from = self;
 #ifdef _WIN32
     self->lastResortGuard = thread->info->lastResortGuard;
@@ -1293,6 +1294,24 @@ static void checkEnclosing(Coroutine *self, Coroutine *target) {
         FATAL("the boundary does not enclose the caller");
 }
 
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+/* No coroutine of the continuation may hold a Scala function that foreign
+ * code has called: that code can restore the thread context register of this
+ * thread after the continuation moved to another one, see
+ * ThreadContext_entryDepth. */
+static void checkEntries(Coroutine *self, Coroutine *target) {
+    uintptr_t depth = ThreadContext_current()->entryDepth;
+    for (Coroutine *it = self;; it = it->returnTo) {
+        if (depth != it->entryBase)
+            FATAL("suspend below a call from C code, which is not supported "
+                  "in builds with a thread context register");
+        if (it == target)
+            return;
+        depth = it->returnTo->entryDepth;
+    }
+}
+#endif
+
 // Frees the continuations that the last completed mark cycle did not reach.
 static void reclaimUnreachable(ThreadState *thread) {
     if (atomic_load_explicit(&reclaimedIn, memory_order_relaxed) ==
@@ -1374,6 +1393,8 @@ void *scalanative_continuation_oneshot_boundary(ContinuationBody *body,
             return NULL;
     }
     coroutine->pendingOverflow = false;
+    coroutine->entryDepth = coroutine->entryBase =
+        ThreadContext_current()->entryDepth;
     pauseCollections();
     coroutine->state = CREATED;
     coroutine->body = body;
@@ -1418,6 +1439,9 @@ void *scalanative_continuation_oneshot_suspend(ContinuationBoundaryLabel label,
     Coroutine *self = currentCoroutine(thread);
     Coroutine *target = (Coroutine *)label;
     checkEnclosing(self, target);
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+    checkEntries(self, target);
+#endif
 
     pauseCollections();
     self->request = (SuspendRequest){f, arg};

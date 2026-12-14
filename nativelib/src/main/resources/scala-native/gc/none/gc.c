@@ -14,6 +14,7 @@
 #include "shared/GCConfig.h"
 #include "shared/Parsing.h"
 #include "shared/ThreadUtil.h"
+#include "threadContext.h"
 #include "shared/ScalaNativeGC.h"
 #include "externalThreadGC.h"
 #include "shared/Log.h"
@@ -30,11 +31,11 @@
 #endif
 #endif
 
-SN_ThreadLocal void *current = 0;
-SN_ThreadLocal void *end = 0;
-static SN_ThreadLocal bool externalRegistered;
-static SN_ThreadLocal GC_MutatorThreadState executionState =
-    GC_MutatorThreadState_Managed;
+// Zero is GC_MutatorThreadState_Managed
+#define current (ThreadContext_current()->gc.cursor)
+#define end (ThreadContext_current()->gc.limit)
+#define externalRegistered (ThreadContext_current()->gc.externalRegistered)
+#define executionState (ThreadContext_current()->gc.executionState)
 
 #define EMERGENCY_BLOCK_SIZE (32 * 1024)
 

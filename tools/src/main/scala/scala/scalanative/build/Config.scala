@@ -224,13 +224,13 @@ sealed trait Config {
       (targetsApple || compilerConfig.buildTarget != BuildTarget.LibraryStatic)
 
   /** The register that holds the runtime context of the current thread while
-   *  Scala code runs, in builds that were asked for one and can have it, see
-   *  [[threadContextRegisterSupport]]. The mechanism is described in the
-   *  runtime's `threadContext.h`.
+   *  Scala code runs: used where the target has one, see
+   *  [[threadContextRegisterSupport]], unless the environment opts out of it.
+   *  The mechanism is described in the runtime's `threadContext.h`.
    */
   private[scalanative] lazy val threadContextRegister: Option[String] =
-    if (Discover.threadContextRegister) threadContextRegisterSupport.toOption
-    else None
+    if (Discover.threadContextRegister.contains(false)) None
+    else threadContextRegisterSupport.toOption
 
   /** The register that a build for this target can reserve for the thread
    *  context, or why it cannot:
@@ -246,7 +246,7 @@ sealed trait Config {
       : Either[String, String] =
     if (!compilerConfig.multithreadingSupport)
       Left("it needs multithreading support")
-    else if (compilerConfig.gc != GC.Immix)
+    else if (compilerConfig.gc != GC.Immix && compilerConfig.gc != GC.Commix)
       Left(s"it is not implemented for the ${compilerConfig.gc.name} GC")
     else if (targetsLinux && targetsAarch64) Right("x28")
     else

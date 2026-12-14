@@ -1,5 +1,6 @@
 #include "externalThreads.h"
 #include "externalThreadGC.h"
+#include "threadContext.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -394,7 +395,7 @@ static void destroyBound(ExternalThread *record) {
 }
 
 // Mirrors the current record's depth for a cheap scalanative_in_managed_scope.
-static SN_ThreadLocal uintptr_t managedScopeDepth = 0;
+#define managedScopeDepth (ThreadContext_current()->managedScopeDepth)
 
 scalanative_thread_scope_t scalanative_enter_managed_automatic(void) {
     ExternalThread *record;

@@ -4,8 +4,6 @@
 #include <errno.h>
 #include <stdlib.h>
 
-SN_ThreadLocal AllocationCounter AllocationCounter_current;
-
 // A spinlock: the critical sections are short, and a fork child can release
 // it, unlike a mutex held by the forking thread
 static atomic_flag countersLock = ATOMIC_FLAG_INIT;

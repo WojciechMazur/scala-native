@@ -280,14 +280,29 @@ private[scalanative] object Lower {
         Some(buf.call(EnterManagedSig, EnterManaged, Nil, nir.Next.None)(defn.pos, nir.ScopeId.TopLevel))
       } else None
       // After admission, which is what attaches a thread the runtime has not
-      // seen before.
+      // seen before. `main` is entered from C too.
+      val isEnteredFromC = defn.attrs.isExtern || (defn.name match {
+        case Extern("main") => true
+        case _              => false
+      })
+      val (threadContextEnter, threadContextLeave) =
+        if (entryScope.nonEmpty) (ThreadContextEnterForeignName, ThreadContextLeaveForeignName)
+        else (ThreadContextEnterName, ThreadContextLeaveName)
       val callerThreadContext =
-        if (defn.attrs.isExtern && platform.threadContextRegister.isDefined)
-          Some(buf.call(EnterThreadContextSig, EnterThreadContext, Nil, nir.Next.None)(defn.pos, nir.ScopeId.TopLevel))
+        if (isEnteredFromC && platform.threadContextRegister.isDefined)
+          Some(
+            buf.call(ThreadContextEnterSig, nir.Val.Global(threadContextEnter, nir.Type.Ptr), Nil, nir.Next.None)(
+              defn.pos,
+              nir.ScopeId.TopLevel
+            )
+          )
         else None
       def leaveThreadContext(buf: nir.InstructionBuilder)(implicit pos: nir.SourcePosition): Unit =
         callerThreadContext.foreach { saved =>
-          buf.call(LeaveThreadContextSig, LeaveThreadContext, Seq(saved), nir.Next.None)(pos, nir.ScopeId.TopLevel)
+          buf.call(ThreadContextLeaveSig, nir.Val.Global(threadContextLeave, nir.Type.Ptr), Seq(saved), nir.Next.None)(
+            pos,
+            nir.ScopeId.TopLevel
+          )
         }
       def leaveEntry()(implicit pos: nir.SourcePosition): Unit = {
         entryScope.foreach { scope =>
@@ -2794,8 +2809,10 @@ private[scalanative] object Lower {
     buf += externDecl(ExceptionOnCatchName, ExceptionOnCatchSig)
     buf += externDecl(CheckStackOverflowGuardsName, CheckStackOverflowGuardsSig)
     buf += nir.Defn.Var(nir.Attrs.None.withIsExtern(true), StackOverflowPendingCountName, nir.Type.Int, nir.Val.Int(0))
-    buf += externDecl(EnterThreadContextName, EnterThreadContextSig)
-    buf += externDecl(LeaveThreadContextName, LeaveThreadContextSig)
+    buf += externDecl(ThreadContextEnterName, ThreadContextEnterSig)
+    buf += externDecl(ThreadContextLeaveName, ThreadContextLeaveSig)
+    buf += externDecl(ThreadContextEnterForeignName, ThreadContextEnterSig)
+    buf += externDecl(ThreadContextLeaveForeignName, ThreadContextLeaveSig)
     buf += externDecl(EnterManagedName, EnterManagedSig)
     buf += externDecl(LeaveManagedName, LeaveManagedSig)
     buf += externDecl(LeaveManagedAndThrowName, LeaveManagedAndThrowSig)

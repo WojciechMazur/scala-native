@@ -233,14 +233,8 @@ sealed trait Config {
     else threadContextRegisterSupport.toOption
 
   /** The register that a build for this target can reserve for the thread
-   *  context, or why it cannot:
-   *    - AArch64 Linux reserves x28;
-   *    - on Apple targets clang saves and restores a reserved register in the
-   *      prologue of some functions, so a frame that is live while a
-   *      continuation moves to another thread would bring back the context of
-   *      the previous one;
-   *    - x86-64 needs a clang that can reserve r15, and Windows has not been
-   *      tried.
+   *  context, or why it has none. On Apple targets clang saves and restores
+   *  reserved registers in some prologues, x86-64 needs clang 23 for r15.
    */
   private[scalanative] def threadContextRegisterSupport
       : Either[String, String] =

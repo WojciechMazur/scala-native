@@ -7,38 +7,15 @@
 #include <stdint.h>
 #include "gc/shared/ThreadUtil.h"
 
-/* The state that the runtime keeps for each thread.
+/* The state that the runtime keeps for each thread, in one struct: a Scala
+ * function can resume on another thread after a continuation suspend, and
+ * runtime code inlined into it must not keep the address of a thread-local of
+ * the thread it started on (#5149).
  *
- * A Scala function may be suspended as a continuation and resumed on another
- * thread, while LLVM computes the address of a thread-local only once per
- * function. Runtime code that LTO inlines into such a function would keep
- * using the state of the thread the function started on (#5149). The state
- * is therefore one struct, and how its address is found depends on the build:
- *
- *  - ThreadContext_current() is right everywhere. Builds without a context
- *    register take the address of the thread-local, as the C sources are then
- *    kept out of LTO where continuations are used. Builds with one call a
- *    function that is never inlined.
- *
- *  - ThreadContext_ofScalaCaller() is for functions that only Scala code
- *    calls. Builds that define SCALANATIVE_THREAD_CONTEXT_REGISTER reserve a
- *    register (-ffixed-<register> for C, a target feature of generated
- *    functions) and Scala code runs with the address of the context in it.
- *    The register is read at every use, and it follows the thread:
- *      - a Scala function entered from C loads it and gives the register back
- *        when it returns (scalanative_threadContext_enter / _leave), as C
- *        code keeps its own values in a callee-saved register;
- *      - no frame of generated or runtime code saves it, so the switch of
- *        stacks leaves it alone and a continuation resumed on another thread
- *        finds the context of that thread in it;
- *      - C code that does not know about the register preserves it across
- *        calls, by restoring what it saved. A continuation must therefore not
- *        be suspended below a frame of such code, see
- *        ThreadContext_entryDepth.
- *
- * Thread-locals outside of the context have to be declared with
- * SN_THREAD_STATE_DEFINE.
- */
+ * ThreadContext_current() is right everywhere. ThreadContext_ofScalaCaller()
+ * is for functions that only Scala code calls: builds with
+ * SCALANATIVE_THREAD_CONTEXT_REGISTER run Scala code with the address of the
+ * context in a reserved register, which no frame saves. */
 
 typedef void *JavaThread;
 typedef void *NativeThread;
@@ -163,14 +140,9 @@ ThreadContext_setRegister(ThreadContext *context) {
 
 #endif // SCALANATIVE_THREAD_CONTEXT_REGISTER
 
-/* The number of Scala functions on the stack of the thread that code outside
- * of the runtime has called, counted in builds with a context register. The
- * frames of such code between the function and its Scala caller may have saved
- * the register and will then restore it. A continuation that is suspended with
- * one of them between its boundary and the suspend could bring the context of
- * this thread to the thread that resumes it, so the suspend fails instead.
- * Native sources compiled by the build reserve the register like the runtime
- * does; calls from them into the hooks of the runtime are not counted. */
+/* Counts the Scala functions on the stack that foreign code has called. Its
+ * frames may restore the register they saved, so a continuation is not
+ * suspended below one: it could resume on another thread. */
 #define ThreadContext_entryDepth(context) ((context)->entryDepth)
 
 #endif // SCALANATIVE_THREAD_CONTEXT_H

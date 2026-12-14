@@ -59,7 +59,11 @@ private[scalanative] object NativeLib {
      * than against the user config hash.
      */
     val configHash =
-      (projConfig.compilerConfig, perFileOptions.map(_.rule)).##.toString()
+      (
+        projConfig.compilerConfig,
+        perFileOptions.map(_.rule),
+        projConfig.threadContextRegister
+      ).##.toString()
     val configHashPath = destPath.resolve(compileConfigHashFile)
     val configChanged =
       IO.readFully(configHashPath).forall(_.trim() != configHash)

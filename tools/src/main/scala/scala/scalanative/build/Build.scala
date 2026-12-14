@@ -259,7 +259,8 @@ object Build {
     // - the output native binary ('s mtime)
     // Since the NIR code is shipped in jars, we should be able to detect the changes in NIRs.
     // One thing we miss is, we cannot detect changes in c libraries somewhere in `/usr/lib`.
-    // - settings of the garbage collector and unwind info in the environment of the build
+    // - settings of the garbage collector, unwind info and the thread context
+    //   register in the environment of the build
     // - the toolchain version
     // - the internal switch of the object header layout; the target is in the config
     (
@@ -268,6 +269,7 @@ object Build {
       GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
       Discover.compactUnwindOptOut,
       scalanative.codegen.ClassReference.isEnabled,
+      config.threadContextRegister,
       config.classPath.map(getLastModifiedChild(_)),
       getLastModified(config.artifactPath)
     ).hashCode()

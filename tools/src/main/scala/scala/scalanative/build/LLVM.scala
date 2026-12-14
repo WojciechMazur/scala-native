@@ -529,12 +529,9 @@ private[scalanative] object LLVM {
     config.compilerConfig.lto match {
       case LTO.None => Seq.empty
       // Inlined C/C++ could reuse a TLS address across a continuation suspend,
-      // reading the old carrier's state after a virtual thread migrates. With
-      // a thread context register the code that is inlined into Scala
-      // functions reads the register instead.
+      // reading the old carrier's state after a virtual thread migrates.
       case _
-          if isNativeSource && config.compilerConfig.multithreadingSupport &&
-            usesContinuations && config.threadContextRegister.isEmpty =>
+          if isNativeSource && config.compilerConfig.multithreadingSupport && usesContinuations =>
         Seq("-fno-lto")
       case lto => Seq(s"-flto=${lto.name}")
     }

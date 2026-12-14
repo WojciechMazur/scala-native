@@ -224,81 +224,35 @@ sealed trait Config {
       (targetsApple || compilerConfig.buildTarget != BuildTarget.LibraryStatic)
 
   /** The register that holds the runtime context of the current thread while
-   *  Scala code runs, if the target reserves one. Generated code and the
-   *  runtime never use it for anything else, so the allocation fast path can
-   *  address the thread's allocator relative to it. Unlike the address of a
-   *  thread-local it cannot be cached by the optimizer across a continuation
-   *  suspend that resumes on another thread (#5149).
-   *
-   *  The SCALANATIVE_THREAD_CONTEXT_REGISTER environment variable overrides the
-   *  default (0 to disable, 1 to enable). x86-64 is opt-in: clang reserves r15
-   *  only since LLVM 22.
+   *  Scala code runs, in builds that were asked for one and can have it, see
+   *  [[threadContextRegisterSupport]]. The mechanism is described in the
+   *  runtime's `threadContext.h`.
    */
-  private[scalanative] lazy val threadContextRegister: Option[String] = {
-    def enabled(default: Boolean) =
-      sys.env.get("SCALANATIVE_THREAD_CONTEXT_REGISTER") match {
-        case Some("0" | "false") => false
-        case Some(_)             => true
-        case None                => default
-      }
-    val supported = compilerConfig.multithreadingSupport &&
-      compilerConfig.gc == GC.Immix && (targetsLinux || targetsMac)
-    if (!supported) None
-    else if (targetsAarch64 && enabled(default = true)) Some("x28")
-    else if (targetsX86_64 && enabled(default = false)) Some("r15")
+  private[scalanative] lazy val threadContextRegister: Option[String] =
+    if (Discover.threadContextRegister) threadContextRegisterSupport.toOption
     else None
-  }
 
-  /** Attributes of generated functions in LTO builds that reserve
-   *  [[threadContextRegister]]: the linker, which generates their code, does
-   *  not see the compiler flag.
-   *
-   *  With SCALANATIVE_THREAD_CONTEXT_MATCH_TARGET=1 they also get the target
-   *  CPU and features that clang gives C functions. Since LLVM 22
-   *  `always_inline` is honoured only for callers with compatible target
-   *  features, so without them the allocation fast path stays a call.
+  /** The register that a build for this target can reserve for the thread
+   *  context, or why it cannot:
+   *    - AArch64 Linux reserves x28;
+   *    - on Apple targets clang saves and restores a reserved register in the
+   *      prologue of some functions, so a frame that is live while a
+   *      continuation moves to another thread would bring back the context of
+   *      the previous one;
+   *    - x86-64 needs a clang that can reserve r15, and Windows has not been
+   *      tried.
    */
-  private[scalanative] lazy val threadContextFunctionAttributes
-      : Option[String] =
-    threadContextRegister.map { register =>
-      val reserve = s"+reserve-$register"
-      def matched: Option[String] =
-        if (!sys.env
-              .get("SCALANATIVE_THREAD_CONTEXT_MATCH_TARGET")
-              .contains("1"))
-          None
-        else
-          scala.util
-            .Try {
-              import scala.sys.process._
-              val command = Seq(
-                clang.toAbsolutePath.toString,
-                "-x",
-                "c",
-                "-",
-                "-S",
-                "-emit-llvm"
-              ) ++
-                Seq("-o", "-", s"-ffixed-$register") ++
-                compilerConfig.targetTriple.toSeq.flatMap(Seq("-target", _))
-              val source =
-                new java.io.ByteArrayInputStream("void f(void) {}".getBytes())
-              val ir = (Process(command) #< source).!!(ProcessLogger(_ => ()))
-              def attribute(name: String) =
-                (s"\"$name\"=\"([^\"]*)\"").r
-                  .findFirstMatchIn(ir)
-                  .map(_.group(1))
-              val features = attribute("target-features")
-                .filter(_.contains(reserve))
-                .map(features => s"\"target-features\"=\"$features\"")
-              val cpu =
-                attribute("target-cpu").map(cpu => s"\"target-cpu\"=\"$cpu\" ")
-              features.map(cpu.getOrElse("") + _)
-            }
-            .toOption
-            .flatten
-      matched.getOrElse(s"\"target-features\"=\"$reserve\"")
-    }
+  private[scalanative] def threadContextRegisterSupport
+      : Either[String, String] =
+    if (!compilerConfig.multithreadingSupport)
+      Left("it needs multithreading support")
+    else if (compilerConfig.gc != GC.Immix)
+      Left(s"it is not implemented for the ${compilerConfig.gc.name} GC")
+    else if (targetsLinux && targetsAarch64) Right("x28")
+    else
+      Left(
+        s"it is not supported for the target '${compilerConfig.configuredOrDetectedTriple}', only for AArch64 Linux"
+      )
 
   // see https://no-color.org/
   private[scalanative] lazy val noColor: Boolean = sys.env.contains("NO_COLOR")

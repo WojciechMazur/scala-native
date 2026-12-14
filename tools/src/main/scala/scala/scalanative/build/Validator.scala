@@ -19,6 +19,7 @@ private[build] object Validator {
       .andThen(validateClasspath)
       .andThen(validateWindowsTarget)
       .andThen(validateCompileConfig)
+      .andThen(validateThreadContextRegister)
       .apply(config)
 
   private def validateWindowsTarget(config: Config): Config = {
@@ -68,6 +69,17 @@ private[build] object Validator {
                 |Refer to (${Discover.docSetup})""".stripMargin
           )
       }
+  }
+
+  // throws if a thread context register is asked for where there is none
+  private def validateThreadContextRegister(config: Config): Config = {
+    if (Discover.threadContextRegister)
+      config.threadContextRegisterSupport.left.foreach { reason =>
+        throw new BuildException(
+          s"SCALANATIVE_THREAD_CONTEXT_REGISTER is set, but $reason."
+        )
+      }
+    config
   }
 
   // throws if Application with no mainClass

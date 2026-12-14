@@ -22,7 +22,7 @@ private[scalanative] class Metadata(
    *  IncrementalCodeGenContext.
    */
   def emissionFacts: Seq[Any] =
-    Seq(keepFramePointers, usesCompactClassRefs)
+    Seq(keepFramePointers, usesCompactClassRefs, platform.threadContextRegister)
 
   final val usesLockWords = platform.isMultithreadingEnabled
   val lockWordType = if (usesLockWords) Some(nir.Type.Ptr) else None

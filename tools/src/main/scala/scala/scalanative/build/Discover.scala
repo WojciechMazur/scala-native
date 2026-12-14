@@ -345,6 +345,15 @@ object Discover {
   private[scalanative] def compactUnwindOptOut: Boolean =
     getenv("SCALANATIVE_COMPACT_UNWIND").contains("0")
 
+  /** `SCALANATIVE_THREAD_CONTEXT_REGISTER=1`: keep the runtime context of the
+   *  current thread in a reserved register, see `Config.threadContextRegister`.
+   *  Part of the build's cache keys.
+   */
+  private[scalanative] def threadContextRegister: Boolean =
+    getenv("SCALANATIVE_THREAD_CONTEXT_REGISTER")
+      .filterNot(_.isEmpty())
+      .exists(BooleanOption.parse)
+
   private object cache extends ContextBasedCache[NativeConfig, String, AnyRef]
 
   private[scalanative] object features {

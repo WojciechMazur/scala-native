@@ -49,6 +49,17 @@
 #include "nativeThreadTLS.h"
 #include "stackOverflowGuards.h"
 #include "gc/shared/GCHooks.h"
+#include "gc/shared/ThreadContext.h"
+
+// A switch leaves the thread context register alone: it keeps the context of
+// the thread that switches, and no frame may bring back an older value.
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+#define CONTEXT_REGISTER_X28
+#define CONTEXT_REGISTER_R15
+#else
+#define CONTEXT_REGISTER_X28 "x28",
+#define CONTEXT_REGISTER_R15 "r15",
+#endif
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -701,31 +712,31 @@ static inline __attribute__((always_inline)) void switchStacks(void **saveSp,
                                                                void *loadSp) {
     register void **save __asm__("x0") = saveSp;
     register void *load __asm__("x1") = loadSp;
-    __asm__ volatile("adr x9, 1f\n"
-                     "mrs x10, fpcr\n"
-                     "stp x29, x9, [sp, #-144]!\n"
-                     "str x10, [sp, #16]\n"
-                     "mov x9, sp\n"
-                     "str x9, [x0]\n"
-                     "mov sp, x1\n"
-                     "ldr x10, [sp, #16]\n"
-                     "mrs x11, fpcr\n"
-                     "cmp x10, x11\n"
-                     "b.eq 2f\n"
-                     "msr fpcr, x10\n" // slow, and rarely needed
-                     "2: ldp x29, x9, [sp], #144\n"
-                     "br x9\n"
-                     "1: hint #36\n" // bti j
-                     : "+r"(save), "+r"(load)
-                     :
-                     : PLATFORM_REGISTER "x2", "x3", "x4", "x5", "x6", "x7",
-                       "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
-                       "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24",
-                       "x25", "x26", "x27", "x28", "x30", "v0", "v1", "v2",
-                       "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11",
-                       "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19",
-                       "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27",
-                       "v28", "v29", "v30", "v31", "cc", "memory");
+    __asm__ volatile(
+        "adr x9, 1f\n"
+        "mrs x10, fpcr\n"
+        "stp x29, x9, [sp, #-144]!\n"
+        "str x10, [sp, #16]\n"
+        "mov x9, sp\n"
+        "str x9, [x0]\n"
+        "mov sp, x1\n"
+        "ldr x10, [sp, #16]\n"
+        "mrs x11, fpcr\n"
+        "cmp x10, x11\n"
+        "b.eq 2f\n"
+        "msr fpcr, x10\n" // slow, and rarely needed
+        "2: ldp x29, x9, [sp], #144\n"
+        "br x9\n"
+        "1: hint #36\n" // bti j
+        : "+r"(save), "+r"(load)
+        :
+        : PLATFORM_REGISTER "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9",
+          "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20",
+          "x21", "x22", "x23", "x24", "x25", "x26", "x27",
+          CONTEXT_REGISTER_X28 "x30", "v0", "v1", "v2", "v3", "v4", "v5", "v6",
+          "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16",
+          "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26",
+          "v27", "v28", "v29", "v30", "v31", "cc", "memory");
 }
 
 static void prepareControlState(void **sp) {
@@ -816,10 +827,10 @@ static inline __attribute__((always_inline)) void switchStacks(void **saveSp,
                      : "+r"(save), "+r"(load)
                      :
                      : "rax", "rbx", "rcx", "rdx", "r8", "r9", "r10", "r11",
-                       "r12", "r13", "r14", "r15", "xmm0", "xmm1", "xmm2",
-                       "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9",
-                       "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
-                       "cc", "memory");
+                       "r12", "r13", "r14", CONTEXT_REGISTER_R15 "xmm0", "xmm1",
+                       "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8",
+                       "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14",
+                       "xmm15", "cc", "memory");
 }
 
 // The control words come first, then the frame pointer and the address.
@@ -1145,6 +1156,8 @@ static void removeRoots(Coroutine *coroutine) {
 // First thing a coroutine does when it gets control. The switch stored the
 // callee-saved registers of `from` on its stack, above its saved sp.
 static ThreadState *arrive(Coroutine *self) {
+    // The stack may have last run on another thread.
+    ThreadContext_reload();
     ThreadState *thread = currentThread();
     thread->current = self;
     applyBounds(thread, self);

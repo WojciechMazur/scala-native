@@ -19,6 +19,17 @@ private[codegen] object ExternalThreadEntry {
   val LeaveManagedAndThrowSig =
     nir.Type.Function(Seq(nir.Type.Size, nir.Rt.Throwable), nir.Type.Unit)
 
+  // See Config.threadContextRegister: C code may use the register for its own
+  // values, so a function entered from C loads the context of the current
+  // thread into it, and restores the value of its caller on the way out.
+  val EnterThreadContextName = Extern("scalanative_threadContext_enter")
+  val EnterThreadContext = nir.Val.Global(EnterThreadContextName, nir.Type.Ptr)
+  val EnterThreadContextSig = nir.Type.Function(Nil, nir.Type.Size)
+  val LeaveThreadContextName = Extern("scalanative_threadContext_leave")
+  val LeaveThreadContext = nir.Val.Global(LeaveThreadContextName, nir.Type.Ptr)
+  val LeaveThreadContextSig =
+    nir.Type.Function(Seq(nir.Type.Size), nir.Type.Unit)
+
   val ThreadBootstrapBeginName = Extern("scalanative_threads_init_begin")
   val ThreadBootstrapCompleteName = Extern("scalanative_threads_init_complete")
   val ThreadBootstrapFailedName = Extern("scalanative_threads_init_failed")

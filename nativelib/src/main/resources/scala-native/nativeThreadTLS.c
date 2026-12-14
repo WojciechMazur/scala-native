@@ -58,7 +58,13 @@ uint64_t scalanative_currentOSThreadId(void) {
 #endif
 }
 NativeThread scalanative_currentNativeThread() { return currentNativeThread; }
-ThreadInfo *scalanative_currentThreadInfo() { return &currentThreadInfo; }
+
+// Not inlined and volatile: LTO must not merge calls made on both sides of a
+// continuation suspend, the second may run on another thread (#5149).
+NOINLINE ThreadInfo *scalanative_currentThreadInfo() {
+    ThreadInfo *volatile info = &currentThreadInfo;
+    return info;
+}
 
 size_t scalanative_mainThreadMaxStackSize() {
     static size_t computed = -1;

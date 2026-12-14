@@ -129,8 +129,13 @@ private[scalanative] object LLVM {
       val framePointers =
         if (keepsFramePointers) Seq("-DSCALANATIVE_FRAME_POINTERS")
         else Nil
+      // Reserved in every compilation unit, see Config.threadContextRegister
+      val threadContextRegister = config.threadContextRegister.toSeq.flatMap {
+        register =>
+          Seq(s"-ffixed-$register", "-DSCALANATIVE_THREAD_CONTEXT_REGISTER")
+      }
       multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides ++
-        framePointers
+        framePointers ++ threadContextRegister
     }
     val debugFlags =
       sourceLevelDebugFlags ++ (if (isIR) steppingFlags else Nil)
@@ -524,9 +529,12 @@ private[scalanative] object LLVM {
     config.compilerConfig.lto match {
       case LTO.None => Seq.empty
       // Inlined C/C++ could reuse a TLS address across a continuation suspend,
-      // reading the old carrier's state after a virtual thread migrates.
+      // reading the old carrier's state after a virtual thread migrates. With
+      // a thread context register the code that is inlined into Scala
+      // functions reads the register instead.
       case _
-          if isNativeSource && config.compilerConfig.multithreadingSupport && usesContinuations =>
+          if isNativeSource && config.compilerConfig.multithreadingSupport &&
+            usesContinuations && config.threadContextRegister.isEmpty =>
         Seq("-fno-lto")
       case lto => Seq(s"-flto=${lto.name}")
     }

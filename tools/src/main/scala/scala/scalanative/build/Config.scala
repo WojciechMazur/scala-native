@@ -223,6 +223,32 @@ sealed trait Config {
       !compilerConfig.is32BitPlatform &&
       (targetsApple || compilerConfig.buildTarget != BuildTarget.LibraryStatic)
 
+  /** The register that holds the runtime context of the current thread while
+   *  Scala code runs, if the target reserves one. Generated code and the
+   *  runtime never use it for anything else, so the allocation fast path can
+   *  address the thread's allocator relative to it. Unlike the address of a
+   *  thread-local it cannot be cached by the optimizer across a continuation
+   *  suspend that resumes on another thread (#5149).
+   *
+   *  The SCALANATIVE_THREAD_CONTEXT_REGISTER environment variable overrides the
+   *  default (0 to disable, 1 to enable). x86-64 is opt-in: clang reserves r15
+   *  only since LLVM 22.
+   */
+  private[scalanative] lazy val threadContextRegister: Option[String] = {
+    def enabled(default: Boolean) =
+      sys.env.get("SCALANATIVE_THREAD_CONTEXT_REGISTER") match {
+        case Some("0" | "false") => false
+        case Some(_)             => true
+        case None                => default
+      }
+    val supported = compilerConfig.multithreadingSupport &&
+      compilerConfig.gc == GC.Immix && (targetsLinux || targetsMac)
+    if (!supported) None
+    else if (targetsAarch64 && enabled(default = true)) Some("x28")
+    else if (targetsX86_64 && enabled(default = false)) Some("r15")
+    else None
+  }
+
   // see https://no-color.org/
   private[scalanative] lazy val noColor: Boolean = sys.env.contains("NO_COLOR")
 

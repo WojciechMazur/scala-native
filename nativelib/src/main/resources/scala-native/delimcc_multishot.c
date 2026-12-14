@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
+#include "gc/shared/ThreadContext.h"
 #include <setjmp.h>
 #include <stdint.h>
 #include "gc/shared/ThreadUtil.h"
@@ -337,6 +338,7 @@ __continuation_boundary_impl(void **btm, ContinuationBody *body, void *arg) {
         h.result = body(l, (void *)body_arg);
         handler_pop(label);
     }
+    ThreadContext_reload();
     return (void *)h.result;
 }
 
@@ -586,7 +588,10 @@ void *scalanative_continuation_multishot_suspend(ContinuationBoundaryLabel b,
                      tail->result, tail->result, tail);
         return _lh_longjmp(tail->buf, 1);
     } else {
-        // We're back, ret_val should be populated.
+        // We're back, possibly on another thread: the jump restored the
+        // context register of the thread that suspended.
+        ThreadContext_reload();
+        // ret_val should be populated.
         return (void *)ret_val;
     }
 }

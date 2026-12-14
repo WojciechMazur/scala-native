@@ -279,10 +279,22 @@ private[scalanative] object Lower {
       val entryScope = if (ExternalThreadEntry.shouldGuard(defn)) {
         Some(buf.call(EnterManagedSig, EnterManaged, Nil, nir.Next.None)(defn.pos, nir.ScopeId.TopLevel))
       } else None
-      def leaveEntry()(implicit pos: nir.SourcePosition): Unit =
+      // After admission, which is what attaches a thread the runtime has not
+      // seen before.
+      val callerThreadContext =
+        if (defn.attrs.isExtern && platform.threadContextRegister.isDefined)
+          Some(buf.call(EnterThreadContextSig, EnterThreadContext, Nil, nir.Next.None)(defn.pos, nir.ScopeId.TopLevel))
+        else None
+      def leaveThreadContext(buf: nir.InstructionBuilder)(implicit pos: nir.SourcePosition): Unit =
+        callerThreadContext.foreach { saved =>
+          buf.call(LeaveThreadContextSig, LeaveThreadContext, Seq(saved), nir.Next.None)(pos, nir.ScopeId.TopLevel)
+        }
+      def leaveEntry()(implicit pos: nir.SourcePosition): Unit = {
         entryScope.foreach { scope =>
           buf.call(LeaveManagedSig, LeaveManaged, Seq(scope), nir.Next.None)(pos, nir.ScopeId.TopLevel)
         }
+        leaveThreadContext(buf)
+      }
 
       var unwindHandlerCache = mutable.Map.empty[nir.Next, Option[nir.Local]]
       def getUnwindHandler(next: nir.Next)(implicit pos: nir.SourcePosition): Option[nir.Local] = unwindHandlerCache.getOrElseUpdate(
@@ -295,6 +307,7 @@ private[scalanative] object Lower {
             if (platform.useCxxExceptions) {
               handlers.call(ExceptionOnCatchSig, ExceptionOnCatch, Seq(exc), nir.Next.None)(pos, nir.ScopeId.TopLevel)
             }
+            leaveThreadContext(handlers)(pos)
             handlers.call(LeaveManagedAndThrowSig, LeaveManagedAndThrow, entryScope.toSeq :+ exc, nir.Next.None)(pos, nir.ScopeId.TopLevel)
             handlers.unreachable(nir.Next.None)
             Some(handler)
@@ -2781,6 +2794,8 @@ private[scalanative] object Lower {
     buf += externDecl(ExceptionOnCatchName, ExceptionOnCatchSig)
     buf += externDecl(CheckStackOverflowGuardsName, CheckStackOverflowGuardsSig)
     buf += nir.Defn.Var(nir.Attrs.None.withIsExtern(true), StackOverflowPendingCountName, nir.Type.Int, nir.Val.Int(0))
+    buf += externDecl(EnterThreadContextName, EnterThreadContextSig)
+    buf += externDecl(LeaveThreadContextName, LeaveThreadContextSig)
     buf += externDecl(EnterManagedName, EnterManagedSig)
     buf += externDecl(LeaveManagedName, LeaveManagedSig)
     buf += externDecl(LeaveManagedAndThrowName, LeaveManagedAndThrowSig)

@@ -49,7 +49,7 @@ INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
 
     Object *alloc = (Object *)Allocator_AllocInline(
-        &MutatorThread_current()->allocator, &heap, size);
+        &MutatorThread_inScalaFrame()->allocator, &heap, size);
     alloc->rtti = info;
     return (void *)alloc;
 }

@@ -289,7 +289,7 @@ NOINLINE word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
             Heap_Collect(heap, &stack, true);
         Heap_ThrowOutOfMemory(heap);
     }
-    MutatorThread *self = MutatorThread_current();
+    MutatorThread *self = MutatorThread_inScalaFrame();
     LargeAllocator *largeAllocator = &self->largeAllocator;
     do {
         uint64_t generation = atomic_load_explicit(&heap->collectionGeneration,

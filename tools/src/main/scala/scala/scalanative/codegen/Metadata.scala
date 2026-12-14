@@ -24,14 +24,9 @@ private[scalanative] class Metadata(
   def emissionFacts: Seq[Any] =
     Seq(keepFramePointers, keepsNativeCallsOutOfLine)
 
-  /** C code inlined into a Scala function under LTO could keep the address of a
-   *  thread-local across a continuation suspend, after which the function may
-   *  run on another thread (#5149).
-   */
+  /** See `build.LLVM.keepsThreadLocalsOutOfLine` */
   final val keepsNativeCallsOutOfLine: Boolean =
-    config.lto != build.LTO.None && platform.isMultithreadingEnabled &&
-      analysis.preprocessorDefinitions
-        .exists(_.name.startsWith("__SCALANATIVE_DELIMCC_"))
+    build.LLVM.keepsThreadLocalsOutOfLine(buildConfig, analysis)
 
   final val usesLockWords = platform.isMultithreadingEnabled
   val lockWordType = if (usesLockWords) Some(nir.Type.Ptr) else None

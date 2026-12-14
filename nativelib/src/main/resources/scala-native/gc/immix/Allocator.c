@@ -300,7 +300,7 @@ NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
 }
 
 INLINE word_t *Allocator_Alloc(Heap *heap, uint32_t size) {
-    return Allocator_AllocInline(&MutatorThread_current()->allocator, heap,
+    return Allocator_AllocInline(&MutatorThread_inScalaFrame()->allocator, heap,
                                  size);
 }
 

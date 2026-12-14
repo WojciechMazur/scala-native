@@ -36,11 +36,23 @@ void scalanative_assignCurrentThread(JavaThread thread,
     currentNativeThread = nativeThread;
 }
 
-// Not inlined and volatile: LTO must not merge calls made on both sides of a
-// continuation suspend, the second may run on another thread (#5149).
-NOINLINE JavaThread scalanative_currentThread() {
-    JavaThread volatile thread = currentThread;
-    return thread;
+// A Scala function may be resumed on another thread after a continuation
+// suspend. With LTO its reads of thread-locals are kept out of line and
+// opaque, otherwise they could be inlined into it or merged across the
+// suspend (#5149).
+#ifdef SCALANATIVE_THREAD_LOCALS_OUT_OF_LINE
+#define THREAD_LOCAL_GETTER NOINLINE
+static inline void *opaque(void *value) {
+    void *volatile result = value;
+    return result;
+}
+#else
+#define THREAD_LOCAL_GETTER
+#define opaque(value) (value)
+#endif
+
+THREAD_LOCAL_GETTER JavaThread scalanative_currentThread() {
+    return opaque(currentThread);
 }
 
 uint64_t scalanative_currentOSThreadId(void) {
@@ -62,14 +74,12 @@ uint64_t scalanative_currentOSThreadId(void) {
     return 0;
 #endif
 }
-NOINLINE NativeThread scalanative_currentNativeThread() {
-    NativeThread volatile thread = currentNativeThread;
-    return thread;
+THREAD_LOCAL_GETTER NativeThread scalanative_currentNativeThread() {
+    return opaque(currentNativeThread);
 }
 
-NOINLINE ThreadInfo *scalanative_currentThreadInfo() {
-    ThreadInfo *volatile info = &currentThreadInfo;
-    return info;
+THREAD_LOCAL_GETTER ThreadInfo *scalanative_currentThreadInfo() {
+    return opaque(&currentThreadInfo);
 }
 
 size_t scalanative_mainThreadMaxStackSize() {

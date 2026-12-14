@@ -88,6 +88,16 @@ void MutatorThread_switchState(MutatorThread *self,
                                GC_MutatorThreadState newState);
 /* Not inlined, so that no value has to be kept across a register capture. */
 MutatorThread *MutatorThread_current(void);
+
+// The mutator thread as read by code that is inlined into Scala functions:
+// the allocation fast paths. Such a function may be resumed on another thread
+// after a continuation suspend, so with LTO it must not hold the address of a
+// thread-local (#5149).
+#ifdef SCALANATIVE_THREAD_LOCALS_OUT_OF_LINE
+#define MutatorThread_inScalaFrame() MutatorThread_current()
+#else
+#define MutatorThread_inScalaFrame() currentMutatorThread
+#endif
 /* Switches to Unmanaged after the caller captured registersBuffer. */
 void MutatorThread_enterUnmanaged(MutatorThread *self);
 void MutatorThread_returnToHost(MutatorThread *self);

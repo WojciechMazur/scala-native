@@ -116,13 +116,17 @@ private[scalanative] object LLVM {
         if (config.usingCppExceptions)
           Seq("-DSCALANATIVE_USING_CPP_EXCEPTIONS")
         else Nil
+      val threadLocalsOutOfLine =
+        if (keepsThreadLocalsOutOfLine(config, analysis))
+          Seq("-DSCALANATIVE_THREAD_LOCALS_OUT_OF_LINE")
+        else Nil
       val allowTargetOverrrides =
         config.compilerConfig.targetTriple.map(_ => s"-Wno-override-module")
       val framePointers =
         if (keepsFramePointers) Seq("-DSCALANATIVE_FRAME_POINTERS")
         else Nil
       multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides ++
-        framePointers
+        framePointers ++ threadLocalsOutOfLine
     }
     val debugFlags =
       sourceLevelDebugFlags ++ (if (isLl) steppingFlags else Nil)
@@ -504,6 +508,19 @@ private[scalanative] object LLVM {
       // A PDB for debuggers and for resolving `module+0xrva` frames
       Seq("-g")
     } else Nil
+
+  /** C code inlined into a Scala function under LTO could keep the address of a
+   *  thread-local across a continuation suspend, after which the function may
+   *  run on another thread (#5149).
+   */
+  private[scalanative] def keepsThreadLocalsOutOfLine(
+      config: Config,
+      analysis: ReachabilityAnalysis.Result
+  ): Boolean =
+    config.compilerConfig.lto != LTO.None &&
+      config.compilerConfig.multithreadingSupport &&
+      analysis.preprocessorDefinitions
+        .exists(_.name.startsWith("__SCALANATIVE_DELIMCC_"))
 
   private def flto(implicit config: Config): Seq[String] =
     config.compilerConfig.lto match {

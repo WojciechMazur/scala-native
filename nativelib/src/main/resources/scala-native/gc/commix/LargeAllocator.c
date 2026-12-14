@@ -252,7 +252,7 @@ NOINLINE word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
         LargeAllocator_waitForSweep(heap);
         Heap_ThrowOutOfMemory(heap);
     }
-    MutatorThread *self = MutatorThread_current();
+    MutatorThread *self = MutatorThread_inScalaFrame();
     LargeAllocator *largeAllocator = &self->largeAllocator;
     bool clearSoft = false;
     // Retry the full recovery sequence (lazy sweep, collect, lazy sweep, grow)

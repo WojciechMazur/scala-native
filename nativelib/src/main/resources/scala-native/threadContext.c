@@ -5,23 +5,25 @@
  * gc/shared/ThreadContext.h. */
 
 #ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
-// Returned by `enter` when the caller already had the context of this thread
-// in the register: it is Scala code, or runtime code called from it. The
-// function may be suspended and resumed on another thread before it returns,
-// so `leave` must not bring that value back.
-static char reloadOnLeave;
+// Token returned by `enter` when the caller already had the context of this
+// thread in the register: it is Scala code, or runtime code called from it.
+// The function may be suspended and resumed on another thread before it
+// returns, so `leave` must not bring that value back. The token is the address
+// of a private object, a value no caller can have in the register.
+static const char reloadOnLeaveTag;
+#define RELOAD_ON_LEAVE ((size_t)&reloadOnLeaveTag)
 
 size_t scalanative_threadContext_enter(void) {
     void *caller = ThreadContext_get();
     void *context = scalanative_GC_threadContext();
     ThreadContext_set(context);
     if (context != NULL && caller == context)
-        return (size_t)&reloadOnLeave;
+        return RELOAD_ON_LEAVE;
     return (size_t)caller;
 }
 
 void scalanative_threadContext_leave(size_t caller) {
-    if (caller == (size_t)&reloadOnLeave)
+    if (caller == RELOAD_ON_LEAVE)
         ThreadContext_reload();
     else
         ThreadContext_set((void *)caller);

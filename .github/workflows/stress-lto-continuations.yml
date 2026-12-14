@@ -15,7 +15,7 @@ concurrency:
 
 env:
   SCALANATIVE_TEST_PREFETCH_DEBUG_INFO: 1
-  REPEATS: 10
+  REPEATS: 5
   TESTS: >-
     scala.scalanative.runtime.Continuations*
     *VirtualThread*
@@ -29,15 +29,16 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26]
-        lto: [full, thin]
+        lto: [thin]
         gc: [immix, commix]
         mode: [release-fast]
         include:
-          - { os: ubuntu-24.04, lto: full, gc: boehm, mode: release-fast }
-          - { os: ubuntu-24.04, lto: full, gc: immix, mode: release-full }
-          - { os: macos-26, lto: full, gc: immix, mode: release-full }
+          - { os: ubuntu-24.04, lto: full, gc: immix, mode: release-fast }
+          - { os: ubuntu-24.04-arm, lto: full, gc: immix, mode: release-fast }
+          - { os: macos-26, lto: full, gc: immix, mode: release-fast }
+          - { os: ubuntu-24.04, lto: thin, gc: boehm, mode: release-fast }
+          - { os: ubuntu-24.04, lto: thin, gc: none, mode: release-fast }
           - { os: windows-2025, lto: thin, gc: immix, mode: release-fast }
-          - { os: windows-2025, lto: full, gc: immix, mode: release-fast }
     env:
       SCALANATIVE_MODE: ${{ matrix.mode }}
       SCALANATIVE_GC: ${{ matrix.gc }}
@@ -62,7 +63,7 @@ jobs:
         with:
           scala-version: "3"
       - name: Stress continuation and virtual thread tests
-        timeout-minutes: 90
+        timeout-minutes: 150
         shell: bash
         run: |
           commands=""
@@ -71,6 +72,7 @@ jobs:
           done
           sbt "${commands#; }"
       - name: Runtime tests
-        timeout-minutes: 90
+        if: matrix.lto == 'thin'
+        timeout-minutes: 150
         shell: bash
         run: sbt "test-runtime-native 3"

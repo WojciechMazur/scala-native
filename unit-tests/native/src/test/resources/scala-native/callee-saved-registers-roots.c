@@ -36,18 +36,18 @@ scalanative_test_collect_holding_in_callee_saved_registers(void **slots) {
     __asm__ volatile(
         "stp x29, x30, [sp, #-48]!\n"
         "mov x29, sp\n"
-        "stp x27, x28, [sp, #16]\n"
+        "stp x27, x26, [sp, #16]\n"
         "str x19, [sp, #32]\n"
         "mov x19, x0\n"
-        "ldr x28, [x19]\n"
+        "ldr x26, [x19]\n"
         "ldr x27, [x19, #8]\n"
         "str xzr, [x19]\n"
         "str xzr, [x19, #8]\n"
         CALL(scalanative_test_callee_saved_roots_collect)
-        "str x28, [x19]\n"
+        "str x26, [x19]\n"
         "str x27, [x19, #8]\n"
         "ldr x19, [sp, #32]\n"
-        "ldp x27, x28, [sp, #16]\n"
+        "ldp x27, x26, [sp, #16]\n"
         "ldp x29, x30, [sp], #48\n"
         "ret\n");
 #else

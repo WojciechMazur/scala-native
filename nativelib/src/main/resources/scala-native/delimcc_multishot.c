@@ -534,17 +534,18 @@ void *scalanative_continuation_multishot_boundary_probe(void) {
 /* The frames to capture must not hold a Scala function that foreign code has
  * called: that code can restore the thread context register of this thread
  * after the continuation was resumed on another one, see
- * ThreadContext_entryDepth. The frames above the handler of a resume count in
+ * ThreadContext.entryDepth. The frames above the handler of a resume count in
  * the numbers of the thread that suspended them. */
 static uintptr_t checkEntries(Handler *head, Handler *tail) {
-    uintptr_t depth = ThreadContext_current()->entryDepth;
+    uintptr_t current = ThreadContext_current()->entryDepth;
+    uintptr_t depth = current;
     for (Handler *it = head;; it = it->next) {
         if (depth != it->innerEntryDepth)
             DELIMCC_ERROR_ABORT(
                 "suspend below a call from C code, which is not supported "
                 "in builds with a thread context register\n");
         if (it == tail)
-            return ThreadContext_current()->entryDepth;
+            return current;
         depth = it->outerEntryDepth;
     }
 }

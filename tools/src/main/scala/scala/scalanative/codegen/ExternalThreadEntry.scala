@@ -21,7 +21,7 @@ private[codegen] object ExternalThreadEntry {
 
   /* See Config.threadContextRegister and the runtime's threadContext.h: C code
    * may use the register for its own values, so a function entered from C
-   * loads the context of the current thread into it, and gives the register
+   * loads the GC state of the current thread into it, and gives the register
    * back on the way out. Entries from foreign code, the ones that are also
    * admitted as managed scopes, are counted.
    */

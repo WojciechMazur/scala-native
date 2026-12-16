@@ -281,10 +281,7 @@ private[scalanative] object Lower {
       } else None
       // After admission, which is what attaches a thread the runtime has not
       // seen before. `main` is entered from C too.
-      val isEnteredFromC = defn.attrs.isExtern || (defn.name match {
-        case Extern("main") => true
-        case _              => false
-      })
+      val isEnteredFromC = defn.attrs.isExtern || defn.name == Extern("main")
       val (threadContextEnter, threadContextLeave) =
         if (entryScope.nonEmpty) (ThreadContextEnterForeignName, ThreadContextLeaveForeignName)
         else (ThreadContextEnterName, ThreadContextLeaveName)
@@ -2478,6 +2475,9 @@ private[scalanative] object Lower {
 
   val allocSmallName = Extern("scalanative_GC_alloc_small")
   val alloc = nir.Val.Global(allocSmallName, allocSig)
+
+  val allocName = Extern("scalanative_GC_alloc")
+  val allocArrayName = Extern("scalanative_GC_alloc_array")
 
   val largeAllocName = Extern("scalanative_GC_alloc_large")
   val largeAlloc = nir.Val.Global(largeAllocName, allocSig)

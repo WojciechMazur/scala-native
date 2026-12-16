@@ -1298,7 +1298,7 @@ static void checkEnclosing(Coroutine *self, Coroutine *target) {
 /* No coroutine of the continuation may hold a Scala function that foreign
  * code has called: that code can restore the thread context register of this
  * thread after the continuation moved to another one, see
- * ThreadContext_entryDepth. */
+ * ThreadContext.entryDepth. */
 static void checkEntries(Coroutine *self, Coroutine *target) {
     uintptr_t depth = ThreadContext_current()->entryDepth;
     for (Coroutine *it = self;; it = it->returnTo) {

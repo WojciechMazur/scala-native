@@ -75,7 +75,9 @@ typedef struct ThreadContext {
     ThreadInfo threadInfo;
     // externalThreads.c
     uintptr_t managedScopeDepth;
-    // See ThreadContext_entryDepth
+    /* Scala functions on the stack that foreign code called. Their callers
+     * may restore the register they saved, so a continuation is not
+     * suspended below one: it could resume on another thread. */
     uintptr_t entryDepth;
     AllocationCounter allocationCounter;
     // module_load.c
@@ -94,7 +96,6 @@ extern SN_ThreadLocal ThreadContext scalanative_threadContext;
 
 #if defined(__aarch64__)
 register struct MutatorThread *scalanative_threadContextRegister __asm__("x28");
-#define SN_THREAD_CONTEXT_MOVE "mov x28, %0"
 #else
 #error "No thread context register on this target"
 #endif
@@ -121,7 +122,7 @@ void scalanative_threadContext_resync(void);
  * assigns it, which undoes the assignment. */
 static inline __attribute__((always_inline)) void
 ThreadContext_setRegister(struct MutatorThread *value) {
-    __asm__ volatile(SN_THREAD_CONTEXT_MOVE : : "r"(value));
+    __asm__ volatile("mov x28, %0" : : "r"(value));
 }
 
 #define SN_THREAD_STATE_DEFINE(type, name)                                     \
@@ -138,16 +139,12 @@ ThreadContext_setRegister(struct MutatorThread *value) {
 #define ThreadContext_current() (&scalanative_threadContext)
 #define ThreadContext_mutatorOfScalaCaller()                                   \
     (ThreadContext_current()->gc.mutatorThread)
+#define scalanative_threadContext_resync()
 
 #define SN_THREAD_STATE_DEFINE(type, name)                                     \
     static SN_ThreadLocal type name##_threadState
 #define SN_THREAD_STATE(name) name##_threadState
 
 #endif // SCALANATIVE_THREAD_CONTEXT_REGISTER
-
-/* Counts the Scala functions on the stack that foreign code has called. Its
- * frames may restore the register they saved, so a continuation is not
- * suspended below one: it could resume on another thread. */
-#define ThreadContext_entryDepth(context) ((context)->entryDepth)
 
 #endif // SCALANATIVE_THREAD_CONTEXT_H

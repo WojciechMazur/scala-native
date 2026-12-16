@@ -361,7 +361,7 @@ _lh_longjmp:
     ldp   x24, x25, [x0], #16
     ldp   x26, x27, [x0], #16
 #ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
-    /* x28 keeps the context of the thread that jumps, see threadContext.h */
+    /* x28 keeps the GC state of the thread that jumps, see threadContext.h */
     ldr   x29,      [x0, #8]
     add   x0, x0, #16
 #else

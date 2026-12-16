@@ -32,12 +32,15 @@ static const char reloadOnLeaveTag;
 /* Called first in a Scala function that is entered from C, with the result
  * passed to `leave` when it returns or throws. A thread the GC does not know
  * yet has NULL, which foreign callers can have too: kept as it is. */
-size_t scalanative_threadContext_enter(void) {
+static inline size_t enterWith(ThreadContext *context) {
     struct MutatorThread *caller = scalanative_threadContextRegister;
-    struct MutatorThread *own =
-        scalanative_threadContext_ofThread()->gc.mutatorThread;
+    struct MutatorThread *own = context->gc.mutatorThread;
     ThreadContext_setRegister(own);
     return own != NULL && caller == own ? RELOAD_ON_LEAVE : (size_t)caller;
+}
+
+size_t scalanative_threadContext_enter(void) {
+    return enterWith(scalanative_threadContext_ofThread());
 }
 
 void scalanative_threadContext_leave(size_t caller) {
@@ -53,10 +56,11 @@ __attribute__((noinline)) void scalanative_threadContext_resync(void) {
 }
 
 /* The same for functions that code outside of the runtime can call, see
- * ThreadContext_entryDepth. */
+ * ThreadContext.entryDepth. */
 size_t scalanative_threadContext_enterForeign(void) {
-    scalanative_threadContext_ofThread()->entryDepth++;
-    return scalanative_threadContext_enter();
+    ThreadContext *context = scalanative_threadContext_ofThread();
+    context->entryDepth++;
+    return enterWith(context);
 }
 
 void scalanative_threadContext_leaveForeign(size_t caller) {

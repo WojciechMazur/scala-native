@@ -223,8 +223,8 @@ sealed trait Config {
       !compilerConfig.is32BitPlatform &&
       (targetsApple || compilerConfig.buildTarget != BuildTarget.LibraryStatic)
 
-  /** The register that holds the runtime context of the current thread while
-   *  Scala code runs: used where the target has one, see
+  /** The register that holds the GC state of the current thread while Scala
+   *  code runs: used where the target has one, see
    *  [[threadContextRegisterSupport]], unless the environment opts out of it.
    *  The mechanism is described in the runtime's `threadContext.h`.
    */

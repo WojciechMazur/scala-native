@@ -17,7 +17,6 @@ extern _Atomic(MutatorThreads) mutatorThreads;
 extern GC_Roots *customRoots;
 
 /* In functions that only Scala code calls, see threadContext.h. */
-#define MutatorThread_ofScalaCaller()                                          \
-    (ThreadContext_ofScalaCaller()->gc.mutatorThread)
+#define MutatorThread_ofScalaCaller() ThreadContext_mutatorOfScalaCaller()
 
 #endif // IMMIX_STATE_H

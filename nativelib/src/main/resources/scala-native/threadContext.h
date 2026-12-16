@@ -12,10 +12,11 @@
  * runtime code inlined into it must not keep the address of a thread-local of
  * the thread it started on (#5149).
  *
- * ThreadContext_current() is right everywhere. ThreadContext_ofScalaCaller()
- * is for functions that only Scala code calls: builds with
- * SCALANATIVE_THREAD_CONTEXT_REGISTER run Scala code with the address of the
- * context in a reserved register, which no frame saves. */
+ * ThreadContext_current() is right everywhere. Builds with
+ * SCALANATIVE_THREAD_CONTEXT_REGISTER run Scala code with the GC's state of
+ * the thread, gc.mutatorThread, in a reserved register that no frame saves:
+ * ThreadContext_mutatorOfScalaCaller() reads it in functions that only Scala
+ * code calls. */
 
 typedef void *JavaThread;
 typedef void *NativeThread;
@@ -61,8 +62,7 @@ typedef struct AllocationCounter {
 } AllocationCounter;
 
 typedef struct ThreadContext {
-    /* State of the thread in the garbage collector. First: the allocation
-     * fast path reads it relative to the context register. */
+    // State of the thread in the garbage collector
     struct {
         struct MutatorThread *mutatorThread; // Immix, Commix
         void *cursor, *limit;                // none
@@ -93,7 +93,7 @@ extern SN_ThreadLocal ThreadContext scalanative_threadContext;
 #ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
 
 #if defined(__aarch64__)
-register ThreadContext *scalanative_threadContextRegister __asm__("x28");
+register struct MutatorThread *scalanative_threadContextRegister __asm__("x28");
 #define SN_THREAD_CONTEXT_MOVE "mov x28, %0"
 #else
 #error "No thread context register on this target"
@@ -103,21 +103,25 @@ register ThreadContext *scalanative_threadContextRegister __asm__("x28");
 ThreadContext *scalanative_threadContext_ofThread(void);
 #define ThreadContext_current() scalanative_threadContext_ofThread()
 
-static inline __attribute__((always_inline)) ThreadContext *
-ThreadContext_ofScalaCaller(void) {
+static inline __attribute__((always_inline)) struct MutatorThread *
+ThreadContext_mutatorOfScalaCaller(void) {
 #ifdef SCALANATIVE_THREAD_CONTEXT_CHECKS
-    extern void scalanative_threadContext_check(ThreadContext *);
+    extern void scalanative_threadContext_check(struct MutatorThread *);
     scalanative_threadContext_check(scalanative_threadContextRegister);
 #endif
     return scalanative_threadContextRegister;
 }
 
+/* Loads the register after the GC registered the thread. Only for code that
+ * Scala code calls: the caller of a foreign frame keeps its own value. */
+void scalanative_threadContext_resync(void);
+
 /* Not an assignment to the register variable: clang before 20 at least saves
  * and restores a reserved callee-saved register around a function that
  * assigns it, which undoes the assignment. */
 static inline __attribute__((always_inline)) void
-ThreadContext_setRegister(ThreadContext *context) {
-    __asm__ volatile(SN_THREAD_CONTEXT_MOVE : : "r"(context));
+ThreadContext_setRegister(struct MutatorThread *value) {
+    __asm__ volatile(SN_THREAD_CONTEXT_MOVE : : "r"(value));
 }
 
 #define SN_THREAD_STATE_DEFINE(type, name)                                     \
@@ -132,7 +136,8 @@ ThreadContext_setRegister(ThreadContext *context) {
 #else
 
 #define ThreadContext_current() (&scalanative_threadContext)
-#define ThreadContext_ofScalaCaller() ThreadContext_current()
+#define ThreadContext_mutatorOfScalaCaller()                                   \
+    (ThreadContext_current()->gc.mutatorThread)
 
 #define SN_THREAD_STATE_DEFINE(type, name)                                     \
     static SN_ThreadLocal type name##_threadState

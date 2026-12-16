@@ -20,8 +20,11 @@ objdump=${2:-${LLVM_OBJDUMP:-llvm-objdump}}
 #  - the safepoint trampoline and the unwinder, which restore the registers of
 #    the frame they return to on the same thread;
 #  - setjmp of the multi-shot continuations does not write it, its longjmp
-#    keeps it.
-allowed='^<(scalanative_threadContext_(enter|leave)(Foreign)?|scalanative_gc_safepoint_poll_trampoline|__libunwind_Registers_arm64_jumpto|_?_?unw_resume.*|.*Registers_arm64.*jumpto.*)>:$'
+#    keeps it;
+#  - the GC functions that spill every callee-saved register with
+#    __builtin_unwind_init (clang 18 includes reserved ones): they give back the
+#    value of their own thread, no continuation is suspended in them.
+allowed='^<(scalanative_threadContext_((enter|leave)(Foreign)?|resync)|Synchronizer_yield|Heap_[Cc]ollect(\.llvm\.[0-9]+)?|scalanative_gc_safepoint_poll_trampoline|__libunwind_Registers_arm64_jumpto|_?_?unw_resume.*|.*Registers_arm64.*jumpto.*)>:$'
 
 "$objdump" -d --no-show-raw-insn "$binary" | awk -v allowed="$allowed" '
   /^[0-9a-f]+ <.*>:$/ { fn = $2; next }

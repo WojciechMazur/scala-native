@@ -13,15 +13,15 @@ scalanative_threadContext_ofThread(void) {
     return context;
 }
 
-void scalanative_threadContext_check(ThreadContext *inRegister) {
-    if (inRegister != scalanative_threadContext_ofThread()) {
+void scalanative_threadContext_check(struct MutatorThread *inRegister) {
+    if (inRegister != scalanative_threadContext_ofThread()->gc.mutatorThread) {
         fprintf(stderr, "Fatal error: the thread context register does not "
-                        "hold the context of the current thread\n");
+                        "hold the GC state of the current thread\n");
         abort();
     }
 }
 
-/* Token returned by `enter` when the caller already had the context of this
+/* Token returned by `enter` when the caller already had the value of this
  * thread in the register: it is Scala code, or runtime code called from it.
  * The function may be suspended and resumed on another thread before it
  * returns, so `leave` must not bring that value back. The token is the
@@ -30,19 +30,26 @@ static const char reloadOnLeaveTag;
 #define RELOAD_ON_LEAVE ((size_t)&reloadOnLeaveTag)
 
 /* Called first in a Scala function that is entered from C, with the result
- * passed to `leave` when it returns or throws. */
+ * passed to `leave` when it returns or throws. A thread the GC does not know
+ * yet has NULL, which foreign callers can have too: kept as it is. */
 size_t scalanative_threadContext_enter(void) {
-    ThreadContext *caller = scalanative_threadContextRegister;
-    ThreadContext *context = scalanative_threadContext_ofThread();
-    ThreadContext_setRegister(context);
-    return caller == context ? RELOAD_ON_LEAVE : (size_t)caller;
+    struct MutatorThread *caller = scalanative_threadContextRegister;
+    struct MutatorThread *own =
+        scalanative_threadContext_ofThread()->gc.mutatorThread;
+    ThreadContext_setRegister(own);
+    return own != NULL && caller == own ? RELOAD_ON_LEAVE : (size_t)caller;
 }
 
 void scalanative_threadContext_leave(size_t caller) {
     if (caller == RELOAD_ON_LEAVE)
-        ThreadContext_setRegister(scalanative_threadContext_ofThread());
+        scalanative_threadContext_resync();
     else
-        ThreadContext_setRegister((ThreadContext *)caller);
+        ThreadContext_setRegister((struct MutatorThread *)caller);
+}
+
+__attribute__((noinline)) void scalanative_threadContext_resync(void) {
+    ThreadContext_setRegister(
+        scalanative_threadContext_ofThread()->gc.mutatorThread);
 }
 
 /* The same for functions that code outside of the runtime can call, see

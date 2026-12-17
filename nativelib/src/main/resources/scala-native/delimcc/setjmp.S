@@ -360,7 +360,13 @@ _lh_longjmp:
     ldp   x22, x23, [x0], #16
     ldp   x24, x25, [x0], #16
     ldp   x26, x27, [x0], #16
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+    /* x28 keeps the GC state of the thread that jumps, see threadContext.h */
+    ldr   x29,      [x0, #8]
+    add   x0, x0, #16
+#else
     ldp   x28, x29, [x0], #16   /* x28 and fp */
+#endif
     ldp   x30, x10, [x0], #16   /* lr and sp */
     mov   sp,  x10
     /* load fp control and status */

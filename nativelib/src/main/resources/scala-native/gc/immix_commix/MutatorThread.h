@@ -24,7 +24,7 @@
 #define GC_WAKEUP_CONDVAR
 #endif
 
-typedef struct {
+typedef struct MutatorThread {
     _Atomic(GC_MutatorThreadState) state;
     atomic_intptr_t stackTop;
     atomic_bool isWaiting;

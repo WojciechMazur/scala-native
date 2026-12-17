@@ -223,6 +223,31 @@ sealed trait Config {
       !compilerConfig.is32BitPlatform &&
       (targetsApple || compilerConfig.buildTarget != BuildTarget.LibraryStatic)
 
+  /** The register that holds the GC state of the current thread while Scala
+   *  code runs: used where the target has one, see
+   *  [[threadContextRegisterSupport]], unless the environment opts out of it.
+   *  The mechanism is described in the runtime's `threadContext.h`.
+   */
+  private[scalanative] lazy val threadContextRegister: Option[String] =
+    if (Discover.threadContextRegister.contains(false)) None
+    else threadContextRegisterSupport.toOption
+
+  /** The register that a build for this target can reserve for the thread
+   *  context, or why it has none. On Apple targets clang saves and restores
+   *  reserved registers in some prologues, x86-64 needs clang 23 for r15.
+   */
+  private[scalanative] def threadContextRegisterSupport
+      : Either[String, String] =
+    if (!compilerConfig.multithreadingSupport)
+      Left("it needs multithreading support")
+    else if (compilerConfig.gc != GC.Immix && compilerConfig.gc != GC.Commix)
+      Left(s"it is not implemented for the ${compilerConfig.gc.name} GC")
+    else if (targetsLinux && targetsAarch64) Right("x28")
+    else
+      Left(
+        s"it is not supported for the target '${compilerConfig.configuredOrDetectedTriple}', only for AArch64 Linux"
+      )
+
   // see https://no-color.org/
   private[scalanative] lazy val noColor: Boolean = sys.env.contains("NO_COLOR")
 

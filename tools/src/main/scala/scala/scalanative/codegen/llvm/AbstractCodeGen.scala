@@ -5,7 +5,7 @@ import java.nio.file.{Path, Paths}
 
 import scala.collection.mutable
 
-import scala.scalanative.build.BuildTarget
+import scala.scalanative.build.{BuildTarget, LTO}
 import scala.scalanative.codegen.llvm.compat.os.OsCompat
 import scala.scalanative.codegen.{
   ClassReference, GlobalSections, Lower, Metadata => CodeGenMetadata
@@ -17,6 +17,10 @@ import scala.scalanative.util.{unreachable, unsupported}
 import scala.scalanative.{linker, nir}
 
 private[codegen] object AbstractCodeGen {
+
+  /** See `AbstractCodeGen.keepsNativeCallOutOfLine` */
+  val inlinedRuntimeFunctions: Set[nir.Sig] =
+    Set(Lower.allocName, Lower.allocSmallName, Lower.allocArrayName).map(_.sig)
   private final case class ConstantKey(
       value: nir.Val,
       section: Option[GlobalSections.Section]
@@ -97,6 +101,21 @@ private[codegen] abstract class AbstractCodeGen(
   private val generated = mutable.Set.empty[String]
   generated.sizeHint(1024)
   private val externSigMembers = mutable.Map.empty[nir.Sig, nir.Global.Member]
+
+  /** With a thread context register native sources are compiled for LTO also
+   *  where continuations are used. A native function inlined into a Scala
+   *  function could keep the address of a thread-local across a suspend
+   *  (#5149), so only the allocation fast paths of the runtime are inlined.
+   */
+  private def keepsNativeCallOutOfLine(callee: nir.Global.Member): Boolean =
+    registerUnderLTO.isDefined && callee.sig.isExtern &&
+      !AbstractCodeGen.inlinedRuntimeFunctions(callee.sig)
+
+  /** The reserved register when the runtime takes part in LTO. */
+  private lazy val registerUnderLTO: Option[String] =
+    threadContextRegister.filter(_ => config.lto != LTO.None)
+  private lazy val noInlineCallAttrs: ir.AttributeSetId =
+    moduleBuilder.attributes.set(ir.Attribute.Enum(ir.AttributeKind.NoInline))
 
   // Globals defined by the file, in order
   private val definedGlobals = new ir.IntBuf(1024)
@@ -381,6 +400,11 @@ private[codegen] abstract class AbstractCodeGen(
     // See Metadata.keepFramePointers
     if (meta.keepFramePointers && !isDecl)
       fn += ir.Attribute.Str("frame-pointer", "non-leaf")
+    // The register is reserved per function: the linker that generates code
+    // for LTO does not see the flags that the compiler is given.
+    if (!isDecl) registerUnderLTO.foreach { register =>
+      fn += ir.Attribute.Str("target-features", "+reserve-" + register)
+    }
     moduleBuilder.attributes.list(
       fn = moduleBuilder.attributes.set(fn.toSeq: _*),
       ret = returnAttrs(retty)
@@ -1387,7 +1411,7 @@ private[codegen] abstract class AbstractCodeGen(
 
     val nir.Op.Call(ty, pointee, args) = call
 
-    def genCallTo(callee: ir.Value): Unit = {
+    def genCallTo(callee: ir.Value, outOfLine: Boolean = false): Unit = {
       val nir.Type.Function(argtys, retty) = ty
       val fnTy = llvmType(ty)
       val varargs = types.functionType(fnTy).varargs
@@ -1407,7 +1431,7 @@ private[codegen] abstract class AbstractCodeGen(
         i += 1
       }
       val attrs = moduleBuilder.attributes.list(
-        ir.AttributeSetId.Empty,
+        if (outOfLine) noInlineCallAttrs else ir.AttributeSetId.Empty,
         if (varargs) ir.AttributeSetId.Empty else returnAttrs(retty),
         paramAttrs,
         argCount
@@ -1466,7 +1490,10 @@ private[codegen] abstract class AbstractCodeGen(
       case nir.Val.Global(pointee: nir.Global.Member, _)
           if lookup(pointee) == ty =>
         touch(pointee)
-        genCallTo(ir.Value.global(globalRef(pointee)))
+        genCallTo(
+          ir.Value.global(globalRef(pointee)),
+          outOfLine = keepsNativeCallOutOfLine(pointee)
+        )
 
       case ptr =>
         genCallTo(value(ptr))

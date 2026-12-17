@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
+#include "threadContext.h"
 #include <setjmp.h>
 #include <stdint.h>
 #include "gc/shared/ThreadUtil.h"
@@ -119,7 +120,19 @@ typedef struct Handler {
     volatile void *result; // where the result is stored, should be changed
     struct Handler *next;  // the next handler in the chain
     lh_jmp_buf buf;        // jmp buf
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+    // The entry depth of the thread, see threadContext.h, when the handler
+    // was pushed, as the frames above and below it count.
+    uintptr_t innerEntryDepth, outerEntryDepth;
+#endif
 } Handler;
+
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+#define HANDLER_ENTRY_DEPTH(depth)                                             \
+    .innerEntryDepth = (depth), .outerEntryDepth = (depth),
+#else
+#define HANDLER_ENTRY_DEPTH(depth)
+#endif
 
 /**
  * Handler chain, thread local.
@@ -323,11 +336,10 @@ __continuation_boundary_impl(void **btm, ContinuationBody *body, void *arg) {
 
     // allocate handlers and such
     volatile ContinuationBoundaryLabel label = next_label_count();
-    Handler h = {
-        .id = label,
-        .stack_btm = btm,
-        .result = NULL,
-    };
+    Handler h = {.id = label,
+                 .stack_btm = btm,
+                 .result = NULL,
+                 HANDLER_ENTRY_DEPTH(*scalanative_threadContext_entryDepth())};
     debug_printf("Setting up result slot at %p, header = %p\n", &h.result, &h);
     ContinuationBoundaryLabel l = h.id;
     handler_push(&h);
@@ -337,6 +349,10 @@ __continuation_boundary_impl(void **btm, ContinuationBody *body, void *arg) {
         h.result = body(l, (void *)body_arg);
         handler_pop(label);
     }
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+    // After a suspend the frames that counted further are gone.
+    *scalanative_threadContext_entryDepth() = h.outerEntryDepth;
+#endif
     return (void *)h.result;
 }
 
@@ -369,6 +385,11 @@ struct Continuation {
      * heap). */
     void *heap_stack_fragment;
     size_t heap_fragment_alloc_size;
+
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+    // The entry depth of the thread at the suspend
+    uintptr_t entryDepth;
+#endif
 
     /* alloc_arg passed at suspend; used at resume to allocate
      * heap_stack_fragment via continuation_alloc_fn (non-moving GC). */
@@ -507,6 +528,27 @@ void *scalanative_continuation_multishot_boundary_probe(void) {
 }
 
 // suspend[T, R] : BoundaryLabel[T] -> T -> R
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+/* The frames to capture must not hold a Scala function that foreign code has
+ * called: that code can restore the thread context register of this thread
+ * after the continuation was resumed on another one, see threadContext.h.
+ * The frames above the handler of a resume count in the numbers of the
+ * thread that suspended them. */
+static uintptr_t checkEntries(Handler *head, Handler *tail) {
+    uintptr_t current = *scalanative_threadContext_entryDepth();
+    uintptr_t depth = current;
+    for (Handler *it = head;; it = it->next) {
+        if (depth != it->innerEntryDepth)
+            DELIMCC_ERROR_ABORT(
+                "suspend below a call from C code, which is not supported "
+                "in builds with a thread context register\n");
+        if (it == tail)
+            return current;
+        depth = it->outerEntryDepth;
+    }
+}
+#endif
+
 NO_SANITIZE
 void *scalanative_continuation_multishot_suspend(ContinuationBoundaryLabel b,
                                                  SuspendFn *f, void *arg,
@@ -548,6 +590,9 @@ void *scalanative_continuation_multishot_suspend(ContinuationBoundaryLabel b,
         sizeof(Continuation) + stack_size, (void *)suspend_alloc_arg);
     continuation->stack_top = stack_top;
     continuation->handlers = head;
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+    continuation->entryDepth = checkEntries(head, tail);
+#endif
     continuation->size = stack_size;
     continuation->heap_stack_fragment = NULL;
     continuation->heap_fragment_alloc_size = 0;
@@ -1014,7 +1059,13 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
     volatile int resume_handler_pushed = 0;
     ContinuationExceptionHandler previous_exception_handler =
         scalanative_continuation_exception_handler();
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+    volatile uintptr_t entryDepth = *scalanative_threadContext_entryDepth();
+#endif
     if (SN_CONTINUATION_SETJMP(exception_env) != 0) {
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+        *scalanative_threadContext_entryDepth() = entryDepth;
+#endif
         if (resume_handler_pushed) {
             handlers_store((Handler *)saved_handlers);
             resume_handler_pushed = 0;
@@ -1035,6 +1086,12 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
     // this from stack every time.
     label = next_label_count();
     Handler h = {.id = label, .result = &result, .stack_btm = NULL};
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+    // The resumed frames go on counting where they were suspended.
+    h.outerEntryDepth = entryDepth;
+    h.innerEntryDepth = continuation->entryDepth;
+    *scalanative_threadContext_entryDepth() = continuation->entryDepth;
+#endif
     handler_push(&h);
     resume_handler_pushed = 1;
     if (_lh_setjmp(h.buf) == 0) {
@@ -1042,6 +1099,9 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
                                   (void *)resume_out);
         handler_head_longjmp(1, label);
     }
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+    *scalanative_threadContext_entryDepth() = entryDepth;
+#endif
     handlers_store((Handler *)saved_handlers);
     resume_handler_pushed = 0;
     scalanative_continuation_exception_handler_set(

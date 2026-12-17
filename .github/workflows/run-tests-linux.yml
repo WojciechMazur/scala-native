@@ -51,6 +51,17 @@ jobs:
           SCALANATIVE_GC: immix
           SCALANATIVE_OPTIMIZE: ${{ matrix.optimize }}
         run: sbt "test-runtime-native ${{ matrix.scala }}"
+      # The test binary of an AArch64 build holds the thread context register
+      - name: Check the thread context register
+        if: runner.arch == 'ARM64'
+        run: &check-register |
+          export LLVM_OBJDUMP=$(command -v llvm-objdump || ls /usr/bin/llvm-objdump-* /usr/lib/llvm-*/bin/llvm-objdump 2>/dev/null | head -1)
+          binaries=$(find target/out/native0.5 -type f -perm -u+x -name '*-test' -size +1M)
+          test -n "$binaries" || { echo "No test binaries found"; exit 1; }
+          for binary in $binaries; do
+            echo "$binary"
+            scripts/check-thread-context-register.sh "$binary"
+          done
 
   runtime-extended:
     name: Runtime ${{ matrix.name }}
@@ -114,6 +125,30 @@ jobs:
           SCALANATIVE_LTO: ${{ matrix.lto }}
           SCALANATIVE_OPTIMIZE: true
         run: sbt "test-runtime-native ${{ matrix.scala }}"
+
+  # The thread context register with C in LTO, see threadContext.h
+  runtime-register-lto:
+    name: Runtime arm64 thin LTO (3)
+    if: inputs.extended
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+      - uses: ./.github/actions/restore-build-outputs
+        with:
+          scala-version: "3"
+      - name: Run tests
+        timeout-minutes: 60
+        env:
+          SCALANATIVE_MODE: release-fast
+          SCALANATIVE_GC: immix
+          SCALANATIVE_LTO: thin
+          SCALANATIVE_OPTIMIZE: true
+        run: sbt "test-runtime-native 3"
+      - name: Check the thread context register
+        run: *check-register
 
   llvm-versions:
     name: LLVM ${{ matrix.llvm }}

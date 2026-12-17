@@ -39,6 +39,8 @@ NOINLINE void scalanative_GC_init() {
         threadStack.stackBottom = alignToNextPage(&threadStack);
     if (!MutatorThread_init((word_t **)threadStack.stackBottom))
         abort();
+    // Called from the generated main or ScalaNativeInit, after their entry
+    scalanative_threadContext_resync();
     customRoots = GC_Roots_Init();
     if (customRoots == NULL)
         abort();
@@ -49,7 +51,7 @@ INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
 
     Object *alloc = (Object *)Allocator_AllocInline(
-        &currentMutatorThread->allocator, &heap, size);
+        &MutatorThread_ofScalaCaller()->allocator, &heap, size);
     Object_SetRtti((Object *)alloc, info);
     return (void *)alloc;
 }

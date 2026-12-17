@@ -10,7 +10,9 @@ private[scalanative] case class PlatformInfo(
     isMultithreadingEnabled: Boolean,
     useGCYieldPointTraps: Boolean,
     useCxxExceptions: Boolean,
-    alignmentOf64BitPrimitives: Int
+    alignmentOf64BitPrimitives: Int,
+    // See Config.threadContextRegister
+    threadContextRegister: Option[String]
 ) {
   val sizeOfPtr = if (is32Bit) 4 else 8
   val sizeOfPtrBits = sizeOfPtr * 8
@@ -26,7 +28,8 @@ private[scalanative] object PlatformInfo {
     useCxxExceptions = config.usingCppExceptions,
     alignmentOf64BitPrimitives = alignmentOf64BitPrimitives(
       config.compilerConfig.configuredOrDetectedTriple
-    )
+    ),
+    threadContextRegister = config.threadContextRegister
   )
 
   /** Only the i386 System V ABI aligns i64 and f64 to 4 bytes. */

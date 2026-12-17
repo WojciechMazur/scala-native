@@ -50,6 +50,8 @@ NOINLINE void scalanative_GC_init() {
         threadStack.stackBottom = alignToNextPage(&threadStack);
     if (!MutatorThread_init((word_t **)threadStack.stackBottom))
         abort();
+    // Called from the generated main or ScalaNativeInit, after their entry
+    scalanative_threadContext_resync();
     customRoots = GC_Roots_Init();
     if (customRoots == NULL)
         abort();

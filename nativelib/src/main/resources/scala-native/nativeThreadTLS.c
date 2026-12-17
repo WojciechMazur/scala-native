@@ -26,8 +26,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define currentThread (ThreadContext_current()->currentThread)
-#define currentNativeThread (ThreadContext_current()->currentNativeThread)
+SN_ThreadLocal JavaThread currentThread = NULL;
+SN_ThreadLocal NativeThread currentNativeThread = NULL;
+SN_ThreadLocal ThreadInfo currentThreadInfo = {0};
 
 void scalanative_assignCurrentThread(JavaThread thread,
                                      NativeThread nativeThread) {
@@ -57,7 +58,12 @@ uint64_t scalanative_currentOSThreadId(void) {
 #endif
 }
 NativeThread scalanative_currentNativeThread() { return currentNativeThread; }
-ThreadInfo *scalanative_currentThreadInfo() { return &currentThreadInfo; }
+/* Volatile: without a memory access LLVM would merge the calls on both sides
+ * of a continuation suspend under LTO, see threadContext.h. */
+ThreadInfo *scalanative_currentThreadInfo() {
+    ThreadInfo *volatile info = &currentThreadInfo;
+    return info;
+}
 
 size_t scalanative_mainThreadMaxStackSize() {
     static size_t computed = -1;

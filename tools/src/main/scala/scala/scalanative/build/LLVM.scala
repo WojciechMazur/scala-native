@@ -524,18 +524,25 @@ private[scalanative] object LLVM {
       analysis: ReachabilityAnalysis.Result
   ): Seq[String] = {
     def isNativeSource = compiledFile.exists(!isLlvmIR(_))
+    // Their functions run on both sides of a stack switch
+    def isContinuationsSource = compiledFile.exists { file =>
+      val name = java.nio.file.Paths.get(file).getFileName.toString
+      name.startsWith("delimcc_")
+    }
     def usesContinuations = analysis.preprocessorDefinitions
       .exists(_.name.startsWith("__SCALANATIVE_DELIMCC_"))
     config.compilerConfig.lto match {
       case LTO.None => Seq.empty
       // Inlined C/C++ could reuse a TLS address across a continuation suspend,
       // reading the old carrier's state after a virtual thread migrates. With
-      // a thread context register the runtime does not address its state
-      // through thread-locals, and generated code keeps calls of other native
-      // functions out of line, see AbstractCodeGen.keepsNativeCallOutOfLine.
+      // a thread context register generated code keeps calls of native
+      // functions other than allocation out of line, see
+      // AbstractCodeGen.keepsNativeCallOutOfLine, and only the continuations
+      // runtime, whose own frames span the switch, stays out of LTO.
       case _
           if isNativeSource && config.compilerConfig.multithreadingSupport &&
-            usesContinuations && config.threadContextRegister.isEmpty =>
+            usesContinuations &&
+            (config.threadContextRegister.isEmpty || isContinuationsSource) =>
         Seq("-fno-lto")
       case lto => Seq(s"-flto=${lto.name}")
     }

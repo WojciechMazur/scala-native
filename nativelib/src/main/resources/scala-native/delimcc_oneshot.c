@@ -194,9 +194,11 @@ struct Coroutine {
     void *threadBottom; // of a THREAD coroutine, as the collector knows it
     void *mapping;      // start of the stack mapping this struct lives in
     StackBounds bounds;
-    // ThreadContext.entryDepth while this stack does not run, and what it was
-    // at the boundary that started this coroutine.
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+    // The entry depth of the thread, see threadContext.h, while this stack
+    // does not run, and what it was at the boundary that started it.
     uintptr_t entryDepth, entryBase;
+#endif
     // ThreadInfo.pendingStackOverflowException while this stack does not run.
     bool pendingOverflow;
     // ThreadInfo.stackGuardOpen while this stack does not run.
@@ -230,7 +232,7 @@ typedef struct ThreadState {
 
 // On the heap: it has to outlive the thread-local block for the cleanup
 // that runs when the thread exits.
-#define threadState (ThreadContext_current()->continuations)
+static SN_ThreadLocal ThreadState *threadState;
 
 #ifdef _WIN32
 static void WINAPI releaseThreadState(void *state);
@@ -1159,7 +1161,9 @@ static void removeRoots(Coroutine *coroutine) {
 static ThreadState *arrive(Coroutine *self) {
     ThreadState *thread = currentThread();
     thread->current = self;
-    ThreadContext_current()->entryDepth = self->entryDepth;
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+    *scalanative_threadContext_entryDepth() = self->entryDepth;
+#endif
     applyBounds(thread, self);
     scalanative_StackOverflowGuards_setPending(thread->info,
                                                self->pendingOverflow);
@@ -1188,7 +1192,9 @@ switchTo(ThreadState *thread, Coroutine *self, Coroutine *target) {
         captureBounds(thread, self);
     self->pendingOverflow = thread->info->pendingStackOverflowException;
     self->guardOpen = thread->info->stackGuardOpen;
-    self->entryDepth = ThreadContext_current()->entryDepth;
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+    self->entryDepth = *scalanative_threadContext_entryDepth();
+#endif
     target->from = self;
 #ifdef _WIN32
     self->lastResortGuard = thread->info->lastResortGuard;
@@ -1298,9 +1304,9 @@ static void checkEnclosing(Coroutine *self, Coroutine *target) {
 /* No coroutine of the continuation may hold a Scala function that foreign
  * code has called: that code can restore the thread context register of this
  * thread after the continuation moved to another one, see
- * ThreadContext.entryDepth. */
+ * scalanative_threadContext_entryDepth. */
 static void checkEntries(Coroutine *self, Coroutine *target) {
-    uintptr_t depth = ThreadContext_current()->entryDepth;
+    uintptr_t depth = *scalanative_threadContext_entryDepth();
     for (Coroutine *it = self;; it = it->returnTo) {
         if (depth != it->entryBase)
             FATAL("suspend below a call from C code, which is not supported "
@@ -1393,8 +1399,10 @@ void *scalanative_continuation_oneshot_boundary(ContinuationBody *body,
             return NULL;
     }
     coroutine->pendingOverflow = false;
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
     coroutine->entryDepth = coroutine->entryBase =
-        ThreadContext_current()->entryDepth;
+        *scalanative_threadContext_entryDepth();
+#endif
     pauseCollections();
     coroutine->state = CREATED;
     coroutine->body = body;

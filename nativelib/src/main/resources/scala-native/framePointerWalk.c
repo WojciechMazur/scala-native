@@ -52,10 +52,7 @@
 #define MAX_FRAMES 1024 // StackTrace.MaxFrames
 
 // The caller copies the first `count` entries out
-typedef struct {
-    uintptr_t at[MAX_FRAMES];
-} Frames;
-SN_THREAD_STATE_DEFINE(Frames, walkedFrames);
+static SN_ThreadLocal uintptr_t frames[MAX_FRAMES];
 
 static inline uintptr_t stripPointerAuthentication(uintptr_t pc) {
 #if defined(__aarch64__)
@@ -117,22 +114,21 @@ static inline int isForeign(uintptr_t pc) {
  * only while the stack still holds each of its return addresses, at the slots
  * they were found in. */
 #define MAX_TAIL 16
-typedef struct {
+static SN_ThreadLocal struct {
     uintptr_t *record; // the key: the record handed off from and its contents
     uintptr_t callerFp, returnAddress;
     int count;
     uintptr_t frames[MAX_TAIL];
     uintptr_t *slots[MAX_TAIL]; // where frames[i] was found, signed or not
     uintptr_t stored[MAX_TAIL]; // the value found there
-} Tail;
-SN_THREAD_STATE_DEFINE(Tail, walkedTail);
+} tail;
 
-static inline int isTail(const Tail *tail, uintptr_t *record) {
-    if (record != tail->record || record[0] != tail->callerFp ||
-        record[1] != tail->returnAddress)
+static inline int isTail(uintptr_t *record) {
+    if (record != tail.record || record[0] != tail.callerFp ||
+        record[1] != tail.returnAddress)
         return 0;
-    for (int i = 0; i < tail->count; i++)
-        if (*tail->slots[i] != tail->stored[i])
+    for (int i = 0; i < tail.count; i++)
+        if (*tail.slots[i] != tail.stored[i])
             return 0;
     return 1;
 }
@@ -151,14 +147,11 @@ static inline uintptr_t *findSlot(uintptr_t from, uintptr_t to, uintptr_t pc) {
 
 /* Continues with libunwind from the foreign caller of the frame of `record`,
  * which is ours and was executing at `pc`. Returns the new count, or -1. */
-static __attribute__((noinline)) int handOffToLibunwind(uintptr_t *frames,
-                                                        uintptr_t *record,
-                                                        uintptr_t pc,
-                                                        int count) {
-    Tail *tail = &SN_THREAD_STATE(walkedTail);
-    if (isTail(tail, record)) {
-        for (int i = 0; i < tail->count && count < MAX_FRAMES; i++)
-            frames[count++] = tail->frames[i];
+static __attribute__((noinline)) int
+handOffToLibunwind(uintptr_t *record, uintptr_t pc, int count) {
+    if (isTail(record)) {
+        for (int i = 0; i < tail.count && count < MAX_FRAMES; i++)
+            frames[count++] = tail.frames[i];
         return count;
     }
 #ifdef __NetBSD__
@@ -201,15 +194,15 @@ static __attribute__((noinline)) int handOffToLibunwind(uintptr_t *frames,
     }
     // Not after an unwind error, which a later capture retries
     if (step == 0 && keep && count - start <= MAX_TAIL) {
-        tail->count = count - start;
-        for (int i = 0; i < tail->count; i++) {
-            tail->frames[i] = frames[start + i];
-            tail->slots[i] = slots[i];
-            tail->stored[i] = *slots[i];
+        tail.count = count - start;
+        for (int i = 0; i < tail.count; i++) {
+            tail.frames[i] = frames[start + i];
+            tail.slots[i] = slots[i];
+            tail.stored[i] = *slots[i];
         }
-        tail->callerFp = record[0];
-        tail->returnAddress = record[1];
-        tail->record = record;
+        tail.callerFp = record[0];
+        tail.returnAddress = record[1];
+        tail.record = record;
     }
     return count;
 }
@@ -220,11 +213,9 @@ static __attribute__((noinline)) int handOffToLibunwind(uintptr_t *frames,
  * trusted. Never inlined: the record it skips first is its own. */
 __attribute__((noinline)) int scalanative_frame_pointer_walk(uintptr_t **out) {
     uintptr_t *record = __builtin_frame_address(0);
-    ThreadInfo *info = &currentThreadInfo;
-    if (!isOnThreadStack(info, record))
+    if (!isOnThreadStack(&currentThreadInfo, record))
         return -1;
-    uintptr_t bottom = (uintptr_t)info->stackBottom;
-    uintptr_t *frames = SN_THREAD_STATE(walkedFrames).at;
+    uintptr_t bottom = (uintptr_t)currentThreadInfo.stackBottom;
 #ifdef SCALANATIVE_FRAME_POINTER_HANDOFF
     if (!ownTextFound())
         return -1;
@@ -255,8 +246,7 @@ __attribute__((noinline)) int scalanative_frame_pointer_walk(uintptr_t **out) {
             // The previous frame, ours, called the foreign one
             if (count < 2)
                 return -1;
-            count =
-                handOffToLibunwind(frames, record, frames[count - 2], count);
+            count = handOffToLibunwind(record, frames[count - 2], count);
             if (count < 0)
                 return -1;
             break;

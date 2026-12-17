@@ -121,8 +121,8 @@ typedef struct Handler {
     struct Handler *next;  // the next handler in the chain
     lh_jmp_buf buf;        // jmp buf
 #ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
-    // ThreadContext.entryDepth when the handler was pushed, as the frames
-    // above and below it count, see checkEntries.
+    // The entry depth of the thread, see threadContext.h, when the handler
+    // was pushed, as the frames above and below it count.
     uintptr_t innerEntryDepth, outerEntryDepth;
 #endif
 } Handler;
@@ -146,7 +146,7 @@ typedef struct Handler {
  * the TLS slot value in a callee-saved register across setjmp/longjmp
  * boundaries.
  */
-#define __handlers (ThreadContext_current()->continuationHandlers)
+static SN_ThreadLocal Handler *volatile __handlers = NULL;
 
 /** Force a fresh read of the thread-local handler chain. Required when a
  *  continuation may have been suspended on one carrier and resumed on
@@ -269,10 +269,8 @@ handler_head_longjmp(int arg, ContinuationBoundaryLabel expected) {
 // =============================
 // Continuation exception escape state (shared by eh.c / eh.cpp)
 
-SN_THREAD_STATE_DEFINE(struct ContinuationExceptionHandler,
-                       continuation_exception_handler);
-#define continuation_exception_handler                                         \
-    SN_THREAD_STATE(continuation_exception_handler)
+static SN_ThreadLocal struct ContinuationExceptionHandler
+    continuation_exception_handler = {NULL, NULL};
 
 void scalanative_continuation_exception_handler_set(
     struct ContinuationExceptionHandler handler) {
@@ -341,7 +339,7 @@ __continuation_boundary_impl(void **btm, ContinuationBody *body, void *arg) {
     Handler h = {.id = label,
                  .stack_btm = btm,
                  .result = NULL,
-                 HANDLER_ENTRY_DEPTH(ThreadContext_current()->entryDepth)};
+                 HANDLER_ENTRY_DEPTH(*scalanative_threadContext_entryDepth())};
     debug_printf("Setting up result slot at %p, header = %p\n", &h.result, &h);
     ContinuationBoundaryLabel l = h.id;
     handler_push(&h);
@@ -353,7 +351,7 @@ __continuation_boundary_impl(void **btm, ContinuationBody *body, void *arg) {
     }
 #ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
     // After a suspend the frames that counted further are gone.
-    ThreadContext_current()->entryDepth = h.outerEntryDepth;
+    *scalanative_threadContext_entryDepth() = h.outerEntryDepth;
 #endif
     return (void *)h.result;
 }
@@ -389,7 +387,7 @@ struct Continuation {
     size_t heap_fragment_alloc_size;
 
 #ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
-    // ThreadContext.entryDepth at the suspend
+    // The entry depth of the thread at the suspend
     uintptr_t entryDepth;
 #endif
 
@@ -533,11 +531,11 @@ void *scalanative_continuation_multishot_boundary_probe(void) {
 #ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
 /* The frames to capture must not hold a Scala function that foreign code has
  * called: that code can restore the thread context register of this thread
- * after the continuation was resumed on another one, see
- * ThreadContext.entryDepth. The frames above the handler of a resume count in
- * the numbers of the thread that suspended them. */
+ * after the continuation was resumed on another one, see threadContext.h.
+ * The frames above the handler of a resume count in the numbers of the
+ * thread that suspended them. */
 static uintptr_t checkEntries(Handler *head, Handler *tail) {
-    uintptr_t current = ThreadContext_current()->entryDepth;
+    uintptr_t current = *scalanative_threadContext_entryDepth();
     uintptr_t depth = current;
     for (Handler *it = head;; it = it->next) {
         if (depth != it->innerEntryDepth)
@@ -1062,11 +1060,11 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
     ContinuationExceptionHandler previous_exception_handler =
         scalanative_continuation_exception_handler();
 #ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
-    volatile uintptr_t entryDepth = ThreadContext_current()->entryDepth;
+    volatile uintptr_t entryDepth = *scalanative_threadContext_entryDepth();
 #endif
     if (SN_CONTINUATION_SETJMP(exception_env) != 0) {
 #ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
-        ThreadContext_current()->entryDepth = entryDepth;
+        *scalanative_threadContext_entryDepth() = entryDepth;
 #endif
         if (resume_handler_pushed) {
             handlers_store((Handler *)saved_handlers);
@@ -1092,7 +1090,7 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
     // The resumed frames go on counting where they were suspended.
     h.outerEntryDepth = entryDepth;
     h.innerEntryDepth = continuation->entryDepth;
-    ThreadContext_current()->entryDepth = continuation->entryDepth;
+    *scalanative_threadContext_entryDepth() = continuation->entryDepth;
 #endif
     handler_push(&h);
     resume_handler_pushed = 1;
@@ -1102,7 +1100,7 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
         handler_head_longjmp(1, label);
     }
 #ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
-    ThreadContext_current()->entryDepth = entryDepth;
+    *scalanative_threadContext_entryDepth() = entryDepth;
 #endif
     handlers_store((Handler *)saved_handlers);
     resume_handler_pushed = 0;

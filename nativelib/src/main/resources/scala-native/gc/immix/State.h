@@ -13,10 +13,11 @@ extern Stack stack;
 extern Stack weakRefStack;
 extern BlockAllocator blockAllocator;
 extern _Atomic(MutatorThreads) mutatorThreads;
-#define currentMutatorThread (ThreadContext_current()->gc.mutatorThread)
+extern SN_ThreadLocal MutatorThread *currentMutatorThread;
 extern GC_Roots *customRoots;
 
 /* In functions that only Scala code calls, see threadContext.h. */
-#define MutatorThread_ofScalaCaller() ThreadContext_mutatorOfScalaCaller()
+#define MutatorThread_ofScalaCaller()                                          \
+    ThreadContext_mutatorOfScalaCaller(currentMutatorThread)
 
 #endif // IMMIX_STATE_H

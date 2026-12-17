@@ -1,20 +1,32 @@
 #include "threadContext.h"
+
+#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-SN_ThreadLocal ThreadContext scalanative_threadContext = {0};
+// Of the Immix or Commix GC, the only ones with the register
+extern SN_ThreadLocal struct MutatorThread *currentMutatorThread;
 
-#ifdef SCALANATIVE_THREAD_CONTEXT_REGISTER
+static SN_ThreadLocal uintptr_t entryDepth;
 
-__attribute__((noinline)) ThreadContext *
-scalanative_threadContext_ofThread(void) {
+/* Not an assignment to the register variable: clang before 20 at least saves
+ * and restores a reserved callee-saved register around a function that
+ * assigns it, which undoes the assignment. */
+static inline __attribute__((always_inline)) void
+setRegister(struct MutatorThread *value) {
+    __asm__ volatile("mov x28, %0" : : "r"(value));
+}
+
+__attribute__((noinline)) uintptr_t *
+scalanative_threadContext_entryDepth(void) {
     // Volatile: calls on both sides of a suspend must not be merged
-    ThreadContext *volatile context = &scalanative_threadContext;
-    return context;
+    uintptr_t *volatile address = &entryDepth;
+    return address;
 }
 
 void scalanative_threadContext_check(struct MutatorThread *inRegister) {
-    if (inRegister != scalanative_threadContext_ofThread()->gc.mutatorThread) {
+    if (inRegister != currentMutatorThread) {
         fprintf(stderr, "Fatal error: the thread context register does not "
                         "hold the GC state of the current thread\n");
         abort();
@@ -32,39 +44,32 @@ static const char reloadOnLeaveTag;
 /* Called first in a Scala function that is entered from C, with the result
  * passed to `leave` when it returns or throws. A thread the GC does not know
  * yet has NULL, which foreign callers can have too: kept as it is. */
-static inline size_t enterWith(ThreadContext *context) {
-    struct MutatorThread *caller = scalanative_threadContextRegister;
-    struct MutatorThread *own = context->gc.mutatorThread;
-    ThreadContext_setRegister(own);
-    return own != NULL && caller == own ? RELOAD_ON_LEAVE : (size_t)caller;
-}
-
 size_t scalanative_threadContext_enter(void) {
-    return enterWith(scalanative_threadContext_ofThread());
+    struct MutatorThread *caller = scalanative_threadContextRegister;
+    struct MutatorThread *own = currentMutatorThread;
+    setRegister(own);
+    return own != NULL && caller == own ? RELOAD_ON_LEAVE : (size_t)caller;
 }
 
 void scalanative_threadContext_leave(size_t caller) {
     if (caller == RELOAD_ON_LEAVE)
         scalanative_threadContext_resync();
     else
-        ThreadContext_setRegister((struct MutatorThread *)caller);
+        setRegister((struct MutatorThread *)caller);
 }
 
 __attribute__((noinline)) void scalanative_threadContext_resync(void) {
-    ThreadContext_setRegister(
-        scalanative_threadContext_ofThread()->gc.mutatorThread);
+    setRegister(currentMutatorThread);
 }
 
-/* The same for functions that code outside of the runtime can call, see
- * ThreadContext.entryDepth. */
+// The same for functions that code outside of the runtime can call
 size_t scalanative_threadContext_enterForeign(void) {
-    ThreadContext *context = scalanative_threadContext_ofThread();
-    context->entryDepth++;
-    return enterWith(context);
+    entryDepth++;
+    return scalanative_threadContext_enter();
 }
 
 void scalanative_threadContext_leaveForeign(size_t caller) {
-    scalanative_threadContext_ofThread()->entryDepth--;
+    entryDepth--;
     scalanative_threadContext_leave(caller);
 }
 

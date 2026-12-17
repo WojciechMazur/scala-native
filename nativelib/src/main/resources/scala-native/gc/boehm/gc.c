@@ -23,8 +23,8 @@
 #include "nativeThreadTLS.h"
 #include "externalThreadGC.h"
 
-// Zero is GC_MutatorThreadState_Managed
-#define executionState (ThreadContext_current()->gc.executionState)
+static SN_ThreadLocal GC_MutatorThreadState executionState =
+    GC_MutatorThreadState_Managed;
 
 // At the moment we rely on the conservative
 // mode of Boehm GC as our garbage collector.

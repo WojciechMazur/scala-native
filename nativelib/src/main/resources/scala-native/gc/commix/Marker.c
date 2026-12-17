@@ -15,7 +15,6 @@
 #include "datastructures/GreyPacket.h"
 #include "GCThread.h"
 #include "shared/ThreadUtil.h"
-#include "threadContext.h"
 #include "SyncGreyLists.h"
 #include "stackOverflowGuards.h"
 
@@ -82,8 +81,7 @@ typedef struct {
 
 /* Marking runs on GC threads even in single-threaded builds, so this is
  * always thread-local. */
-SN_THREAD_STATE_DEFINE(MarkOverflow, overflow);
-#define overflow SN_THREAD_STATE(overflow)
+static _Thread_local MarkOverflow overflow;
 
 static void Marker_pushOverflow(Object *object) {
     if (overflow.size == overflow.capacity) {

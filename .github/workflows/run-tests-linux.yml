@@ -56,7 +56,10 @@ jobs:
         if: runner.arch == 'ARM64'
         run: &check-register |
           export LLVM_OBJDUMP=$(command -v llvm-objdump || ls /usr/bin/llvm-objdump-* /usr/lib/llvm-*/bin/llvm-objdump 2>/dev/null | head -1)
-          for binary in $(find target/out/native0.5/*/tests/native -maxdepth 1 -type f -perm -u+x); do
+          binaries=$(find target/out/native0.5 -type f -perm -u+x -name '*-test' -size +1M)
+          test -n "$binaries" || { echo "No test binaries found"; exit 1; }
+          for binary in $binaries; do
+            echo "$binary"
             scripts/check-thread-context-register.sh "$binary"
           done
 

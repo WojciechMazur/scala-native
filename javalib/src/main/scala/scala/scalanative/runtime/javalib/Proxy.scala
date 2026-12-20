@@ -38,10 +38,8 @@ object Proxy {
 
   def stringListSection(): RawPtr = StaticRoots.stringListSection()
 
-  def claimShutdownOnExit(): Unit = MainThreadShutdownContext.claimExit()
-  def claimShutdownOnSignal(): Boolean = MainThreadShutdownContext.claimSignal()
-  def shutdownHasStarted(): Boolean = MainThreadShutdownContext.hasStarted
-  def isSignalShutdown(): Boolean = !MainThreadShutdownContext.gracefully
+  def disableGracefullShutdown(): Unit =
+    MainThreadShutdownContext.gracefully = false
 
   def stealWork(maxSteals: Int): Unit =
     concurrent.NativeExecutionContext.queueInternal.stealWork(maxSteals)

@@ -8,7 +8,7 @@ import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.unsafe.resolvedAtLinktime
 
-private[java] object GenericProcessWatcher {
+private[process] object GenericProcessWatcher {
 
   @resolvedAtLinktime()
   def isEnabled: Boolean = LinktimeInfo.isMultithreadingEnabled

@@ -1239,6 +1239,12 @@ private[scalanative] object Lower {
         val high64 = buf.bin(highBitsShift, nir.Type.Int128, res128, nir.Val.Int(64), nir.Next.None)
         buf.let(n, nir.Op.Conv(nir.Conv.Trunc, nir.Type.Long, high64), nir.Next.None)
 
+      // The enums of the program: library code calls the lookup it registered
+      case IntrinsicCall.EnumLookup if meta.granular && currentDefn.get.name != Generate.EnumLookupName =>
+        val cls = genVal(buf, op.args.last)
+        val lookup = buf.call(EnumLookupSig, nir.Val.Global(EnumLookupName, nir.Type.Ptr), Nil, unwind)
+        buf.let(n, nir.Op.Call(nir.Type.Function(Seq(nir.Rt.Object), op.resty), lookup, Seq(cls)), unwind)
+
       case IntrinsicCall.EnumLookup =>
         // if (cls eq classOf[E1]) E1$.values() else if ... else null
         val resty = op.resty
@@ -1484,11 +1490,23 @@ private[scalanative] object Lower {
           case _ => util.unreachable
         }
 
+      // Granular tables hold every declared method that can be overridden,
+      // see Metadata.overridableMethods and traitMethods
+      def hasDispatchSlot: Boolean = obj.ty match {
+        case ClassRef(cls)                           => vtable(cls).index(sig) != -1
+        case TraitRef(_) if meta.isObjectMethod(sig) =>
+          vtable(Object).index(sig) != -1
+        case TraitRef(trt) => meta.traitMethods(trt).contains(sig)
+        case _             => false
+      }
+
       def genMethodLookup(scope: ScopeInfo): Unit =
         // Without whole-program facts the targets reached so far say nothing
         // about the classes of other libraries. Methods that cannot be
-        // overridden, such as private ones, still have a single target.
-        if (meta.granular && sig.isMethod && !sig.isStatic && !sig.isPrivate)
+        // overridden, such as private ones or compiler-generated accessors
+        // called with a public signature, still have a single target.
+        if (meta.granular && sig.isMethod && !sig.isStatic && !sig.isPrivate &&
+            hasDispatchSlot)
           genVirtualLookup()
         else
           scope.targets(sig).toSeq match {
@@ -1538,6 +1556,10 @@ private[scalanative] object Lower {
           buf.unreachable(nir.Next.None)
 
         case ClassRef(cls) if staticMethodIn(cls) =>
+          // Library units are compiled without the optimizer, which otherwise
+          // checks receivers of direct calls: callees using `this` only
+          // through intrinsics do not check it themselves
+          if (meta.granular && !sig.isStatic) genGuardNotNull(buf, obj)
           genStaticMethod(cls)
 
         case ScopeRef(scope) =>
@@ -3143,6 +3165,9 @@ private[scalanative] object Lower {
   val StackOverflowPendingCountName = Extern("scalanative_StackOverflowGuards_pendingCount")
   val StackOverflowPendingCount = nir.Val.Global(StackOverflowPendingCountName, nir.Type.Ptr)
 
+  val EnumLookupName = Extern("scalanative_enum_lookup")
+  val EnumLookupSig = nir.Type.Function(Nil, nir.Type.Ptr)
+
   def injects(implicit meta: Metadata): Seq[nir.Defn] = {
     implicit val pos = nir.SourcePosition.NoPosition
     val buf = mutable.UnrolledBuffer.empty[nir.Defn]
@@ -3153,6 +3178,7 @@ private[scalanative] object Lower {
       buf += externDecl(ContinuationInBoundaryName, ContinuationInBoundarySig)
     buf += externDecl(dyndispatchName, dyndispatchSig)
     buf += externDecl(ItableFindName, ItableFindSig)
+    buf += externDecl(EnumLookupName, EnumLookupSig)
     buf += externDecl(throwName, throwSig)
     buf += externDecl(memsetName, memsetSig)
     buf += externDecl(ExceptionOnCatchName, ExceptionOnCatchSig)

@@ -229,10 +229,11 @@ sealed trait Config {
   private[scalanative] lazy val usesSymbolTable: Boolean = !targetsApple
 
   /** Keeps mangled names out of the ELF dynamic symbol table, which `strip`
-   *  cannot remove.
+   *  cannot remove. Granular builds keep them: library code compiled apart is
+   *  not in the symbol table emitted for the program.
    */
   private[scalanative] lazy val hidesMangledSymbols: Boolean =
-    usesSymbolTable && !targetsWindows
+    usesSymbolTable && !targetsWindows && !compilerConfig.useGranularBuild
 
   // see https://no-color.org/
   private[scalanative] lazy val noColor: Boolean = sys.env.contains("NO_COLOR")

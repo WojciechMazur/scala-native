@@ -4,11 +4,11 @@ package units
 
 import java.io.{BufferedReader, ByteArrayInputStream, InputStreamReader}
 import java.nio.ByteBuffer
-import java.nio.file.Path
+import java.nio.file.{Files, Path}
 
 import scala.collection.mutable
 
-import scala.scalanative.build.store.Digest
+import scala.scalanative.build.store.{Digest, SourceTree}
 import scala.scalanative.io.VirtualDirectory
 import scala.scalanative.nir.serialization.{BinaryDeserializer, Prelude}
 import scala.scalanative.util.Scope
@@ -23,7 +23,14 @@ private[scalanative] object DeriveLibrary {
       scope: Scope
   ): LibraryIndex = {
     val directory = VirtualDirectory.real(entry)
-    val files = directory.files.sortBy(_.toString)
+    // A build directory inside the entry may change while it is listed
+    val listed =
+      if (Files.isDirectory(entry))
+        SourceTree
+          .list(entry, isLibraryFile(entry, _))
+          .map(entry.relativize(_))
+      else directory.files
+    val files = listed.sortBy(_.toString)
     val classes = files.filter(_.toString.endsWith(".nir")).map { path =>
       val bytes = toArray(directory.read(path))
       val source = nir.NIRSource(entry, path)
@@ -72,6 +79,13 @@ private[scalanative] object DeriveLibrary {
     Library.write(target, digest, abiDigest, classes, services)
     LibraryIndex(digest, abiDigest, classes.map(_.index), services)
   }
+
+  /** Whether `path`, a file of the directory `entry`, is read into its library:
+   *  NIR files and service declarations.
+   */
+  def isLibraryFile(entry: Path, path: Path): Boolean =
+    path.toString.endsWith(".nir") ||
+      isServiceDeclaration(entry.relativize(path))
 
   /** Whether `path` declares service providers. The first form is used in jars,
    *  the second one in directories.
@@ -165,6 +179,7 @@ private[scalanative] object DeriveLibrary {
       override def onVal(value: nir.Val): Unit = {
         value match {
           case nir.Val.Global(name, _) => add(name)
+          case nir.Val.ClassOf(name)   => add(name)
           case _                       => ()
         }
         super.onVal(value)

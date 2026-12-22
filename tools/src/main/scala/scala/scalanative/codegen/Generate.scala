@@ -48,6 +48,8 @@ private[codegen] object Generate {
       buf += RegisterStaticRootsDecl
       buf += RegisterReflectiveProxiesDecl
       buf += meta.reflectiveProxies
+      buf += RegisterEnumLookupDecl
+      buf ++= enumLookup
       buf ++= ThreadBootstrapDecls
       buf ++= Lower.injects
     }
@@ -173,6 +175,35 @@ private[codegen] object Generate {
       }
     }
 
+    /* Granular builds: values of the enums linked into the program, called by
+     * the runtime, which may be compiled apart. The call to `lookup` is lowered
+     * to the test of each enum, see Lower.
+     */
+    private lazy val enumLookup: Option[nir.Defn.Define] =
+      if (!meta.granular || !meta.wholeProgram) None
+      else
+        defns.collectFirst {
+          case nir.Defn.Define(_, name, nir.Type.Function(params, ret), _, _) if linker.LinkedEnums.isLookup(name) =>
+            implicit val fresh: nir.Fresh = nir.Fresh()
+            val cls = nir.Val.Local(fresh(), nir.Rt.Object)
+            val values = nir.Val.Local(fresh(), ret)
+            val args = params.init.map(_ => nir.Val.Null) :+ cls
+            nir.Defn.Define(
+              nir.Attrs.None,
+              EnumLookupName,
+              nir.Type.Function(Seq(nir.Rt.Object), ret),
+              Seq(
+                nir.Inst.Label(fresh(), Seq(cls)),
+                nir.Inst.Let(
+                  values.id,
+                  nir.Op.Call(nir.Type.Function(params, ret), nir.Val.Global(name, nir.Type.Ptr), args),
+                  nir.Next.None
+                ),
+                nir.Inst.Ret(values)
+              )
+            )
+        }
+
     private def genMemoryInit(unwindProvider: () => nir.Next)(implicit fresh: nir.Fresh) = {
       def unwind: nir.Next = unwindProvider()
 
@@ -189,7 +220,13 @@ private[codegen] object Generate {
         ),
         unwind
       )
-      Seq(gcInit, registerRoots, registerProxies)
+      val registerEnumLookup = enumLookup.map { defn =>
+        nir.Inst.Let(
+          nir.Op.Call(RegisterEnumLookupSig, RegisterEnumLookup, Seq(nir.Val.Global(defn.name, nir.Type.Ptr))),
+          unwind
+        )
+      }
+      Seq(gcInit, registerRoots, registerProxies) ++ registerEnumLookup
     }
 
     private def genThreadBootstrap(library: Boolean, complete: Boolean)(implicit fresh: nir.Fresh): Seq[nir.Inst] = {
@@ -597,10 +634,21 @@ private[codegen] object Generate {
     )
     val RegisterReflectiveProxies = nir.Val.Global(RegisterReflectiveProxiesDecl.name, nir.Type.Ptr)
 
+    val RegisterEnumLookupSig = nir.Type.Function(Seq(nir.Type.Ptr), nir.Type.Unit)
+    val RegisterEnumLookupDecl =
+      nir.Defn.Declare(nir.Attrs.None, Extern("scalanative_register_enum_lookup"), RegisterEnumLookupSig)
+    val RegisterEnumLookup = nir.Val.Global(RegisterEnumLookupDecl.name, nir.Type.Ptr)
   }
 
-  /** Definitions emitted once per program: entry points and the reflective proxy table. */
+  /** Finds the values of an enum linked into the program, see LinkedEnums */
+  val EnumLookupName: nir.Global.Member =
+    nir.Global
+      .Top("__scalanative_metadata")
+      .member(nir.Sig.Generated("enum_lookup"))
+
+  /** Definitions emitted once per program: entry points, the reflective proxy table and the enum lookup. */
   def programDefinitions: Set[nir.Global] = Set(
+    EnumLookupName,
     Impl.MainName,
     Impl.LibraryInitName,
     ReflectiveProxyTable.name

@@ -1,11 +1,13 @@
 package scala.scalanative.runtime
 
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 import scala.util.control.NonFatal
 
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.dwarf.{BinaryFile, DWARF, ELF, MachO, PE, PIE}
+import scala.scalanative.unsafe.{CString, fromCString}
 
 private[runtime] object Backtrace {
 
@@ -27,10 +29,20 @@ private[runtime] object Backtrace {
         } else address
       dwarf.positionOf(virtualAddress)
     }
+
+    /** @param address in the debug info */
+    def positionAt(address: Long): Position = dwarf.positionOf(address)
   }
 
   private val debugInfo: Option[DebugInfo] =
     loadDebugInfo(ExecInfo.filename)
+
+  // Of shared libraries, by path
+  private val libraries = new ConcurrentHashMap[String, Option[DebugInfo]]()
+
+  // Kinds of images, see backtraceImage
+  private final val ExecutableImage = 1
+  private final val LibraryImage = 2
 
   /** Without debug info there are no positions, a stack trace never fails.
    *
@@ -67,10 +79,29 @@ private[runtime] object Backtrace {
    */
   def decodePosition(returnAddress: Long): Position = {
     val position =
-      try debugInfo.map(_.positionOf(returnAddress - 1)).orNull
+      try findPosition(returnAddress - 1)
       catch { case NonFatal(_) => null }
     if (position == null) Position.empty else position
   }
+
+  private def findPosition(pc: Long): Position =
+    if (LinktimeInfo.isApple || LinktimeInfo.isLinux) {
+      val path = fromRawPtr[CString](Intrinsics.stackalloc[CString]())
+      val bias = fromRawPtr[Long](Intrinsics.stackalloc[Long]())
+      val image = backtraceImage.imageOf(pc, path, bias)
+      if (image == LibraryImage)
+        libraries
+          .computeIfAbsent(fromCString(!path), loadDebugInfo(_))
+          .map(_.positionAt(pc - !bias))
+          .orNull
+      else if (LinktimeInfo.isLinux) {
+        // The load address of an ELF executable is its only bias, whatever
+        // file offsets its linker gave its segments
+        if (image == ExecutableImage)
+          debugInfo.map(_.positionAt(pc - !bias)).orNull
+        else debugInfo.map(_.positionOf(pc)).orNull
+      } else debugInfo.map(_.positionOf(pc)).orNull
+    } else debugInfo.map(_.positionOf(pc)).orNull
 
   private def readDwarf(
       file: BinaryFile,

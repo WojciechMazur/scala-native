@@ -256,7 +256,9 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
         case source: Relative => sourceCodeCache.findSources(source, pos)
         case _                => None
       }
-      .map(sourcePath => (sourcePath.getFileName().toString(), sourcePath.getParent().toString()))
+      .map(sourcePath =>
+        (sourcePath.getFileName().toString(), sourceCodeCache.debugDirectory(sourcePath))
+      )
       .getOrElse(("unknown", "unknown"))
 
   private def compileUnit(pos: nir.SourcePosition, isOptimized: Boolean): ir.MetadataRef = {

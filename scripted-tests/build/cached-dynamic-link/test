@@ -7,8 +7,11 @@
 > checkToolchainSkipped
 > run
 
-# After clean, sbt restores the program, the build cache keeps its libraries
-> clean
+# The program finds its libraries elsewhere through the library path
+> runWithMovedLibraries
+
+# sbt restores a deleted program, the build cache keeps its libraries
+> deleteProgram
 > nativeLink
 > checkToolchainSkipped
 > run

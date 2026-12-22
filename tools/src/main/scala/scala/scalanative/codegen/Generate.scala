@@ -46,6 +46,7 @@ private[codegen] object Generate {
     def genInjects(): Unit = {
       buf += InitDecl
       buf += RegisterStaticRootsDecl
+      buf += RegisterResourcesDecl
       buf += RegisterReflectiveProxiesDecl
       buf += meta.reflectiveProxies
       buf += RegisterEnumLookupDecl
@@ -220,13 +221,32 @@ private[codegen] object Generate {
         ),
         unwind
       )
+      // Embedded resources are read by the runtime, which may be linked apart
+      val registerResources = {
+        def load(name: String, ty: nir.Type) = {
+          val value = nir.Val.Local(fresh(), ty)
+          val inst = nir.Inst.Let(value.id, nir.Op.Load(ty, nir.Val.Global(Extern(name), nir.Type.Ptr)), unwind)
+          (inst, value)
+        }
+        val loads = Seq(
+          load("__scala_native_resources_all_path", nir.Type.Ptr),
+          load("__scala_native_resources_all_content", nir.Type.Ptr),
+          load("__scala_native_resources_all_path_lengths", nir.Type.Ptr),
+          load("__scala_native_resources_all_content_lengths", nir.Type.Ptr),
+          load("__scala_native_resources_amount", nir.Type.Int)
+        )
+        loads.map(_._1) :+ nir.Inst.Let(
+          nir.Op.Call(RegisterResourcesSig, RegisterResources, loads.map(_._2)),
+          unwind
+        )
+      }
       val registerEnumLookup = enumLookup.map { defn =>
         nir.Inst.Let(
           nir.Op.Call(RegisterEnumLookupSig, RegisterEnumLookup, Seq(nir.Val.Global(defn.name, nir.Type.Ptr))),
           unwind
         )
       }
-      Seq(gcInit, registerRoots, registerProxies) ++ registerEnumLookup
+      Seq(gcInit, registerRoots, registerProxies) ++ registerEnumLookup ++ registerResources
     }
 
     private def genThreadBootstrap(library: Boolean, complete: Boolean)(implicit fresh: nir.Fresh): Seq[nir.Inst] = {
@@ -638,6 +658,17 @@ private[codegen] object Generate {
     val RegisterEnumLookupDecl =
       nir.Defn.Declare(nir.Attrs.None, Extern("scalanative_register_enum_lookup"), RegisterEnumLookupSig)
     val RegisterEnumLookup = nir.Val.Global(RegisterEnumLookupDecl.name, nir.Type.Ptr)
+
+    val RegisterResourcesSig = nir.Type.Function(
+      Seq(nir.Type.Ptr, nir.Type.Ptr, nir.Type.Ptr, nir.Type.Ptr, nir.Type.Int),
+      nir.Type.Unit
+    )
+    val RegisterResourcesDecl = nir.Defn.Declare(
+      nir.Attrs.None,
+      Extern("scalanative_register_embedded_resources"),
+      RegisterResourcesSig
+    )
+    val RegisterResources = nir.Val.Global(RegisterResourcesDecl.name, nir.Type.Ptr)
   }
 
   /** Finds the values of an enum linked into the program, see LinkedEnums */

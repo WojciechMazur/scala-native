@@ -25,16 +25,15 @@ private[runtime] object StaticRoots {
   @name("scalanative_runtime_class_pool_used")
   def runtimeClassPoolUsed(): RawSize = extern
 
-  // {RTTI, RTTI size} of ObjectArray and of each array class defined by the
-  // linker
-  @name("scalanative_static_arrayclasses_section")
-  def arrayClassesSection(): RawPtr = extern
+  // Loaded images: the executable and the shared libraries of a granular
+  // build, see staticSections.h
+  @name("scalanative_images_count")
+  def imagesCount(): RawSize = extern
 
-  // Pointers to the RTTI of every class and trait
-  @name("scalanative_static_classlist_section")
-  def classListSection(): RawPtr = extern
-
-  // Pointers to the string literals, listed only if String.intern is reachable
-  @name("scalanative_static_stringlist_section")
-  def stringListSection(): RawPtr = extern
+  // SNImageSections of an image: {start, end} ranges, the fourth lists the RTTI
+  // of its classes and traits, the fifth its string literals, only if
+  // String.intern is reachable, the sixth {RTTI, RTTI size} of ObjectArray and
+  // of its array classes. Null while the image is being registered.
+  @name("scalanative_image_at")
+  def imageAt(index: RawSize): RawPtr = extern
 }

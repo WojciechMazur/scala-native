@@ -1,4 +1,6 @@
 #include "staticSections.h"
+#include <stdatomic.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #define SN_SECTION_STORAGE(name)                                               \
@@ -58,3 +60,25 @@ SN_DEFINE_SECTION(classlist, "sn_classlist", "__sn_classlist", ".sncll", 1)
 SN_DEFINE_SECTION(stringlist, "sn_stringlist", "__sn_strlist", ".snstl", 1)
 SN_DEFINE_SECTION(arrayclasses, "sn_arrayclasses", "__sn_arrclasses", ".snarr",
                   2)
+
+/* Linked into every image: registers the sections of the image containing it
+ * once, when loaded or when the runtime starts.
+ */
+static SNImageSections thisImage;
+static atomic_bool thisImageRegistered;
+
+SN_SECTION_LOCAL void scalanative_register_current_image(void) {
+    if (atomic_exchange(&thisImageRegistered, true))
+        return;
+    thisImage.strings = *scalanative_static_strings_section();
+    thisImage.classinfo = *scalanative_static_classinfo_section();
+    thisImage.globals = *scalanative_static_globals_section();
+    thisImage.classlist = *scalanative_static_classlist_section();
+    thisImage.stringlist = *scalanative_static_stringlist_section();
+    thisImage.arrayclasses = *scalanative_static_arrayclasses_section();
+    scalanative_register_image(&thisImage);
+}
+
+__attribute__((constructor)) static void scalanative_register_this_image(void) {
+    scalanative_register_current_image();
+}

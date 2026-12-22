@@ -215,7 +215,8 @@ object CodeGen {
 
   /** Writes `selected` to `outputDir`, one IR file per source file, with
    *  references to `env` declared, C symbols weakly. Returns the IR files with
-   *  the C symbols each refers to.
+   *  the C symbols each refers to. Units linked as shared libraries export
+   *  their globals too.
    */
   private[scalanative] def emitUnit(
       config: build.Config,
@@ -240,14 +241,14 @@ object CodeGen {
       case (source, defns) =>
         Future {
           val id = build.store.Digest.of(source).hash.take(24)
-          val codegen =
-            Impl(
-              envMap,
-              defns.sortBy(_.name),
-              sourceCodeCache,
-              identity,
-              weak = true
-            )
+          val codegen = Impl(
+            envMap,
+            defns.sortBy(_.name),
+            sourceCodeCache,
+            identity,
+            weak = true,
+            shared = config.compilerConfig.useDynamicLibraries
+          )
           val path = codegen.gen(id, dir)
           path -> codegen.weakExternSymbols.toSet
         }
@@ -427,17 +428,20 @@ object CodeGen {
         defns: Seq[nir.Defn],
         sourcesCache: SourceCodeCache,
         lower: nir.Defn.Define => nir.Defn.Define,
-        weak: Boolean = false
+        weak: Boolean = false,
+        shared: Boolean = false
     )(implicit
         meta: CodeGenMetadata
-    ): AbstractCodeGen = new StdCodeGen(env, defns, sourcesCache, lower, weak)
+    ): AbstractCodeGen =
+      new StdCodeGen(env, defns, sourcesCache, lower, weak, shared)
 
     private class StdCodeGen(
         env: Map[nir.Global, nir.Defn],
         defns: Seq[nir.Defn],
         sourcesCache: SourceCodeCache,
         lower: nir.Defn.Define => nir.Defn.Define,
-        weak: Boolean
+        weak: Boolean,
+        shared: Boolean
     )(implicit
         meta: CodeGenMetadata
     ) extends AbstractCodeGen(env, defns) {
@@ -445,6 +449,7 @@ object CodeGen {
       override protected def lowered(defn: nir.Defn.Define): nir.Defn.Define =
         lower(defn)
       override protected def weakExterns: Boolean = weak
+      override protected def sharedLibrary: Boolean = shared
     }
 
     class BuildInfoCodegen(env: Map[nir.Global, nir.Defn])(implicit

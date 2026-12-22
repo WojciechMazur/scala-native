@@ -36,7 +36,22 @@ object Proxy {
   def GC_WeakSlots_unregister(slots: RawPtr): Unit =
     GC.WeakSlots.unregister(slots)
 
-  def stringListSection(): RawPtr = StaticRoots.stringListSection()
+  def imagesCount(): Int =
+    Intrinsics.castRawSizeToInt(StaticRoots.imagesCount())
+
+  /** String literals listed by a loaded image, null if it is not registered. */
+  def stringListSection(image: Int): RawPtr = {
+    val sections = StaticRoots.imageAt(Intrinsics.castIntToRawSize(image))
+    if (Intrinsics.castRawPtrToLong(sections) == 0L) sections
+    else {
+      // The fifth {start, end} range of SNImageSections
+      val ptrSize = Intrinsics.castRawSizeToInt(Intrinsics.sizeOf[RawPtr])
+      Intrinsics.elemRawPtr(
+        sections,
+        Intrinsics.castIntToRawSize(8 * ptrSize)
+      )
+    }
+  }
 
   def claimShutdownOnExit(): Unit = MainThreadShutdownContext.claimExit()
   def claimShutdownOnSignal(): Boolean = MainThreadShutdownContext.claimSignal()

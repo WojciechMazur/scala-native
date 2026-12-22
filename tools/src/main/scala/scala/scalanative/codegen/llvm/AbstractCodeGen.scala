@@ -104,6 +104,11 @@ private[codegen] abstract class AbstractCodeGen(
    */
   protected def weakExterns: Boolean = false
 
+  /** Code of a shared library: globals are visible to other images, which refer
+   *  to class metadata, and no definition is assumed local to an executable.
+   */
+  protected def sharedLibrary: Boolean = false
+
   /** Symbols of the C declarations referenced weakly, see `weakExterns`. */
   final val weakExternSymbols = mutable.Set.empty[String]
 
@@ -211,7 +216,7 @@ private[codegen] abstract class AbstractCodeGen(
     val flags = List.newBuilder[ir.MetadataRef]
     if (!platform.targetsWindows) {
       flags += flag(ModFlagMin, "PIC Level", PIC_LEVEL)
-      if (meta.config.buildTarget == BuildTarget.Application)
+      if (meta.config.buildTarget == BuildTarget.Application && !sharedLibrary)
         flags += flag(ModFlagMax, "PIE Level", PIE_LEVEL)
     }
     if (generateDebugMetadata) {
@@ -616,7 +621,11 @@ private[codegen] abstract class AbstractCodeGen(
       init,
       ir.GlobalAttrs(
         linkage = ir.Linkage.LinkOnceODR,
-        visibility = ir.Visibility.Hidden,
+        // Equal literals of all images are one instance
+        visibility =
+          if (meta.buildConfig.compilerConfig.useDynamicLibraries)
+            ir.Visibility.Default
+          else ir.Visibility.Hidden,
         section = GlobalSections.Strings.llvmName(meta.buildConfig),
         align = ir.Alignment(platform.sizeOfPtr),
         comdat = comdat
@@ -913,6 +922,9 @@ private[codegen] abstract class AbstractCodeGen(
           )
         case None =>
           val section = meta.globalSections.forGlobal(name)
+          val visibility =
+            if (sharedLibrary) ir.Visibility.Default
+            else ir.Visibility.Hidden
           // Of the type of the value, which may not be the declared one
           val init = value(rhs)
           val sectionAlign = ir.Alignment(platform.sizeOfPtr)
@@ -925,12 +937,12 @@ private[codegen] abstract class AbstractCodeGen(
               )
             case Some(section) =>
               ir.GlobalAttrs(
-                visibility = ir.Visibility.Hidden,
+                visibility = visibility,
                 section = section.llvmName(meta.buildConfig),
                 align = sectionAlign
               )
             case None =>
-              ir.GlobalAttrs(visibility = ir.Visibility.Hidden)
+              ir.GlobalAttrs(visibility = visibility)
           }
           moduleBuilder.redeclare(
             id,

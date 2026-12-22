@@ -20,6 +20,15 @@ import ScalaNative._
 /** Utility methods for building code using Scala Native. */
 object Build {
 
+  /** What a build of `config` depends on, computed without building: see
+   *  [[BuildPlan#outputKey]]. Hashes the classpath, reusing the digests of
+   *  files unchanged since an earlier plan or build in the same `workDir`.
+   */
+  def plan(config: Config): BuildPlan = {
+    checkWorkdirExists(config)
+    BuildPlan(config)
+  }
+
   /** Run the complete Scala Native pipeline, LLVM optimizer and system linker,
    *  producing a native binary in the end, same as `build` method.
    *
@@ -285,6 +294,15 @@ object Build {
       artifact
     }
 
+  /** Settings built into the program that come from the environment of the
+   *  build or from internal switches, not from the config.
+   */
+  private[build] def ambientSettings(config: Config): Product = (
+    GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
+    Discover.compactUnwindOptOut,
+    scalanative.codegen.ClassReference.switches
+  )
+
   /** Returns a checksum of a compilation pipeline with the given `config`. */
   private def checkSum(config: Config): Int = {
     // skip the whole nativeLink process if the followings are unchanged since the previous build
@@ -299,9 +317,7 @@ object Build {
     (
       nir.Versions.current,
       config,
-      GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
-      Discover.compactUnwindOptOut,
-      scalanative.codegen.ClassReference.switches,
+      ambientSettings(config),
       config.classPath.map(getLastModifiedChild(_)),
       getLastModified(config.artifactPath)
     ).hashCode()
@@ -371,9 +387,7 @@ object Build {
   private def userConfigHash(config: Config): String = (
     nir.Versions.current,
     config.compilerConfig,
-    GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
-    Discover.compactUnwindOptOut,
-    scalanative.codegen.ClassReference.switches
+    ambientSettings(config)
   ).##.toString()
 
   private[scalanative] def userConfigHasChanged(config: Config): Boolean =

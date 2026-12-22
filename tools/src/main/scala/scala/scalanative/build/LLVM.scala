@@ -43,6 +43,29 @@ private[scalanative] object LLVM {
   /** List of source patterns used: ".c, .cpp, .S" */
   val srcExtensions = Seq(".c", cppExt, ".S")
 
+  /** How to compile a source as a stored action, see `store.BuildCache`.
+   *
+   *  @param inputs
+   *    Digest of everything the compilation reads besides system headers: the
+   *    source itself, or the whole source tree of a native library.
+   *  @param root
+   *    Directory whose location is not part of the action key: paths below it
+   *    are replaced by a placeholder in the compiler flags.
+   *  @param source
+   *    Path of the source relative to `root` when it affects the output, e.g.
+   *    through `__FILE__`.
+   *  @param mappedRoot
+   *    Location `root` is mapped to in the object file, so that it does not
+   *    depend on where the source was compiled.
+   */
+  final case class StoredCompile(
+      cache: store.BuildCache,
+      inputs: store.Digest,
+      root: Path,
+      source: Option[String] = None,
+      mappedRoot: Option[Path] = None
+  )
+
   /** Compile the given files to object files
    *
    *  @param config
@@ -58,6 +81,10 @@ private[scalanative] object LLVM {
    *    options that the user config hash does not cover).
    *  @param fileOptions
    *    Extra options for this file, appended last.
+   *  @param stored
+   *    Compile as a stored action instead, reusing the object compiled from the
+   *    same inputs with the same flags by any build. `configChanged` is then
+   *    irrelevant.
    *  @return
    *    The paths of the `.o` files.
    */
@@ -66,7 +93,8 @@ private[scalanative] object LLVM {
       analysis: ReachabilityAnalysis.Result,
       path: Path,
       configChanged: Boolean,
-      fileOptions: Seq[String]
+      fileOptions: Seq[String],
+      stored: Option[StoredCompile] = None
   )(implicit
       ec: ExecutionContext
   ): Future[Path] = {
@@ -76,38 +104,81 @@ private[scalanative] object LLVM {
     val inpath = path.abs
     val outpath = inpath + oExt
     val objPath = Paths.get(outpath)
-    // compile if out of date or no object file
-    if (needsCompiling(path, objPath, configChanged))
-      compileFile(path, objPath, fileOptions)
-    else Future.successful(objPath)
+    stored match {
+      case Some(stored) =>
+        Future(compileStored(path, objPath, fileOptions, stored))
+      // compile if out of date or no object file
+      case None if needsCompiling(path, objPath, configChanged) =>
+        Future {
+          runCompiler(compileCommand(path, objPath, fileOptions), path)
+          objPath
+        }
+      case None => Future.successful(objPath)
+    }
   }
 
-  private def compileFile(
+  private def compileStored(
+      srcPath: Path,
+      objPath: Path,
+      fileOptions: Seq[String],
+      stored: StoredCompile
+  )(implicit
+      config: Config,
+      analysis: ReachabilityAnalysis.Result
+  ): Path = {
+    val prefixMap = stored.mappedRoot.map { mapped =>
+      s"-ffile-prefix-map=${stored.root.abs}=${mapped.abs}"
+    }
+    val command = compileCommand(srcPath, objPath, fileOptions ++ prefixMap)
+    // Paths that differ between builds of the same inputs
+    val placeholders = Seq(
+      stored.mappedRoot.map(_.abs -> "$MAPPED"),
+      Some(stored.root.abs -> "$ROOT"),
+      Some(config.workDir.abs -> "$WORKDIR")
+    ).flatten
+    def normalize(arg: String): String =
+      placeholders.foldLeft(arg) {
+        case (arg, (path, placeholder)) => arg.replace(path, placeholder)
+      }
+    val (compiler, args) = (command.head, command.tail)
+    val inputArgs = Set(srcPath.abs, objPath.abs)
+    val key = store.ActionKey
+      .builder("compile", version = 1)
+      .add("toolchain", store.BuildCache.toolchain(Paths.get(compiler)))
+      .add("inputs", stored.inputs)
+      .add("source", stored.source.getOrElse(""))
+      .addAll("flags", args.filterNot(inputArgs).map(normalize))
+      .result()
+    stored.cache.run(key, Seq("object" -> objPath)) {
+      runCompiler(command, srcPath)
+    }
+    objPath
+  }
+
+  private def runCompiler(command: Seq[String], srcPath: Path)(implicit
+      config: Config
+  ): Unit = {
+    config.logger.running(command)
+    val result = Process(command, config.workDir.toFile) !
+      Logger.toCompilerProcessLogger(config.logger)
+    if (result != 0) {
+      throw new BuildException(s"Failed to compile ${srcPath.abs}")
+    }
+  }
+
+  private def compileCommand(
       srcPath: Path,
       objPath: Path,
       fileOptions: Seq[String]
   )(implicit
       config: Config,
-      analysis: ReachabilityAnalysis.Result,
-      ec: ExecutionContext
-  ): Future[Path] = Future {
+      analysis: ReachabilityAnalysis.Result
+  ): Seq[String] = {
     val inpath = srcPath.abs
-    val outpath = objPath.abs
-    val isCpp = inpath.endsWith(cppExt)
-    val compiler = if (isCpp) config.clangPP.abs else config.clang.abs
-    val compilec: Seq[String] =
-      Seq(compiler, "-c", inpath, "-o", outpath) ++
-        compileFlags(inpath, fileOptions)
-
-    // compile
-    config.logger.running(compilec)
-    val result = Process(compilec, config.workDir.toFile) !
-      Logger.toCompilerProcessLogger(config.logger)
-    if (result != 0) {
-      throw new BuildException(s"Failed to compile ${inpath}")
-    }
-
-    objPath
+    val compiler =
+      if (inpath.endsWith(cppExt)) config.clangPP.abs else config.clang.abs
+    Seq(compiler, "-c", inpath, "-o", objPath.abs) ++
+      compileFlags(inpath, fileOptions)
   }
 
   /** Flags passed to clang when compiling `inpath`. */

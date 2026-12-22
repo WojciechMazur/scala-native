@@ -32,6 +32,10 @@ object Discover {
   def emitTextualIR(): Boolean =
     getenv("SCALANATIVE_EMIT_TEXTUAL_IR").exists(BooleanOption.parse)
 
+  /** Granular builds from SCALANATIVE_GRANULAR env var, off by default. */
+  def granularBuild(): Boolean =
+    getenv("SCALANATIVE_GRANULAR").exists(_.toBoolean)
+
   /** LTO variant used for release mode from SCALANATIVE_LTO env var or default.
    */
   def LTO(): LTO =

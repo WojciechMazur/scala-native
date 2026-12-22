@@ -28,7 +28,12 @@ object CodeGen {
       implicit ec: ExecutionContext
   ): Future[IRGenerators] = {
     val defns = analysis.defns
-    val proxies = GenerateReflectiveProxies(analysis.dynimpls, defns)
+    val granular = config.compilerConfig.useGranularBuild
+    val proxies = GenerateReflectiveProxies(
+      analysis.dynimpls,
+      defns,
+      withPositions = !granular
+    )
 
     implicit def logger: build.Logger = config.logger
     implicit val platform: PlatformInfo = PlatformInfo(config)
@@ -38,18 +43,24 @@ object CodeGen {
     val generated = Generate(encodedMainClass(config), defns ++ proxies)
     val embedded = ResourceEmbedder(config)
     val input = generated ++ embedded
+    // Definitions that exist once per program, emitted apart from library code
+    // in granular builds
+    val program: Set[nir.Global] =
+      if (!granular) Set.empty
+      else
+        (proxies ++ embedded).map(_.name).toSet ++ Generate.programDefinitions
     if (config.dump)
       // The lowered program is dumped as a whole. This is not the pipeline
       // of a build without `dump`: there methods are lowered by the code
       // generation tasks, grouped by output file
       lower(input)
         .andThen { case Success(defns) => dumpDefns(config, "lowered", defns) }
-        .map(emit(config, _, lowerDefinitions = false))
+        .map(emit(config, _, lowerDefinitions = false, program))
     else
       // Methods are lowered file by file where their code is generated:
       // lowering all first keeps a second copy of the program in memory
       Future(Lower.declarations(input))
-        .map(emit(config, _, lowerDefinitions = true))
+        .map(emit(config, _, lowerDefinitions = true, program))
   }
 
   private[scalanative] def lower(
@@ -72,16 +83,21 @@ object CodeGen {
   }
 
   private final val EmptyPath = "__empty"
+  // Definitions that exist once per program, see CodeGen.apply
+  private final val ProgramPartition = "__program"
 
   /** Generate code for given assembly.
    *
    *  @param lowerDefinitions
    *    the methods are not lowered yet, see [[Lower.declarations]]
+   *  @param program
+   *    definitions that exist once per program, see CodeGen.apply
    */
   private def emit(
       config: build.Config,
       assembly: Seq[nir.Defn],
-      lowerDefinitions: Boolean
+      lowerDefinitions: Boolean,
+      program: Set[nir.Global]
   )(implicit
       meta: CodeGenMetadata,
       logger: build.Logger,
@@ -102,8 +118,10 @@ object CodeGen {
       val sourceCodeCache = new SourceCodeCache(config)
 
       def outputFileId(defn: nir.Defn): String =
-        defn.pos.source.directory
-          .getOrElse(EmptyPath)
+        if (program.contains(defn.name)) ProgramPartition
+        else
+          defn.pos.source.directory
+            .getOrElse(EmptyPath)
 
       // Partition into multiple LLVM IR files proportional to number
       // of available processors. This prevents LLVM from optimizing

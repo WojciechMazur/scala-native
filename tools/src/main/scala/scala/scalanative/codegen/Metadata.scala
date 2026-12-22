@@ -1,6 +1,7 @@
 package scala.scalanative
 package codegen
 
+import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
 
 import scalanative.linker.{Class, ReachabilityAnalysis, ScopeInfo, Trait}
@@ -15,6 +16,9 @@ private[scalanative] class Metadata(
     proxies: Seq[nir.Defn]
 )(implicit val platform: PlatformInfo) {
   def config: build.NativeConfig = buildConfig.compilerConfig
+
+  /** Generate code without whole-program facts, see NativeConfig */
+  def granular: Boolean = config.useGranularBuild
   private implicit def self: Metadata = this
 
   /** See `build.Config.keepsFramePointers` */
@@ -33,10 +37,11 @@ private[scalanative] class Metadata(
       listsStringLiterals
     )
 
-  /** String.intern is reachable: literals are listed in the StringList section
+  /** String.intern is reachable: literals are listed in the StringList section.
+   *  Libraries of granular builds always list them, a program may reach it.
    */
   final val listsStringLiterals: Boolean =
-    analysis.infos.contains(Metadata.InternedStrings)
+    granular || analysis.infos.contains(Metadata.InternedStrings)
 
   /** See ClassReference */
   final val usesCompactHeaders = ClassReference.usesCompactHeaders(config)
@@ -156,7 +161,8 @@ private[scalanative] class Metadata(
 
   /** Lambda allocations (per method) that can be placed on the stack */
   lazy val stackAllocatedLambdas: Map[nir.Global, nir.LocalMap[Class]] =
-    if (config.optimizerConfig.stackAllocateLambdas && config.mode != build.Mode.Debug && config.optimize)
+    // Granular builds: calls may dispatch to classes of other libraries
+    if (config.optimizerConfig.stackAllocateLambdas && config.mode != build.Mode.Debug && config.optimize && !granular)
       LambdaEscapeAnalysis(analysis)
     else Map.empty
 
@@ -171,6 +177,57 @@ private[scalanative] class Metadata(
 
   /** Superclasses of the class from the root, then the class itself */
   def lineage(cls: Class): Vector[Class] = lineages(cls)
+
+  /** Whether the module instance is allocated statically. Granular builds look
+   *  at declared fields, reached or not, so the decision stays the same in
+   *  every program using the module.
+   */
+  def isConstantModule(cls: Class): Boolean =
+    if (!granular) cls.isConstantModule(analysis)
+    else
+      cls.isConstantModule(hasNoFields = layout(cls).entries.isEmpty)(analysis)
+
+  /** Whether every instance of `cls` has exactly this class. Granular builds
+   *  only know it of final classes: other libraries may extend the rest.
+   */
+  def isLeaf(cls: Class): Boolean =
+    if (granular) cls.attrs.isFinal && !cls.hasRuntimeSubclasses
+    else cls.isLeaf
+
+  /** Overridable methods declared by the class, or by its traits for their
+   *  default implementations, sorted by mangled signature.
+   */
+  def overridableMethods(cls: Class): Seq[nir.Sig] =
+    (cls +: interfaces(cls))
+      .flatMap(analysis.declaredVirtualMethods)
+      .distinct
+      .sortBy(_.mangle)
+
+  /** Methods of the trait indexed by its itable entries. Granular builds use
+   *  every method the trait and its super-traits declare, sorted by mangled
+   *  signature; otherwise only the methods called on the trait.
+   */
+  def traitMethods(trt: Trait): Seq[nir.Sig] =
+    traitMethodsCache.getOrElseUpdate(
+      trt,
+      if (!granular) trt.methods
+      else
+        (trt +: interfaces(trt))
+          .flatMap(analysis.declaredVirtualMethods)
+          .distinct
+          .sortBy(_.mangle)
+    )
+  // Methods are lowered in parallel
+  private lazy val traitMethodsCache = TrieMap.empty[Trait, Seq[nir.Sig]]
+
+  /** Whether java.lang.Object declares the method, calls through traits then
+   *  use the vtable of Object.
+   */
+  def isObjectMethod(sig: nir.Sig): Boolean =
+    if (!granular) analysis.ObjectClass.calls.contains(sig)
+    else objectMethods.contains(sig)
+  private lazy val objectMethods: Set[nir.Sig] =
+    analysis.declaredVirtualMethods(analysis.ObjectClass).toSet
 
   /** Number of superclasses: 0 for java.lang.Object and primitives */
   def superclassCount(cls: Class): Int = lineage(cls).size - 1
@@ -193,18 +250,21 @@ private[scalanative] class Metadata(
    *  lookup starts, so a single probe decides any lookup. A whole-program fact
    *  used by generated code only: RTTI does not record it.
    */
-  def alwaysAtHomeSlot(trt: Trait): Boolean = !displacedTraits.contains(trt)
+  def alwaysAtHomeSlot(trt: Trait): Boolean =
+    !granular && !displacedTraits.contains(trt)
 
   /** Largest number of slots, in any class of the program, between the slot
    *  where the lookup of `trt` starts and the one holding it. A whole-program
    *  fact used by generated code.
    */
-  def maxDisplacement(trt: Trait): Int = displacedTraits.getOrElse(trt, 0)
+  def maxDisplacement(trt: Trait): Int =
+    if (granular) Int.MaxValue else displacedTraits.getOrElse(trt, 0)
 
   /** No class of the program shifts the key of `trt` in its itable, so lookups
    *  start at key & mask. A whole-program fact used by generated code.
    */
-  def neverShifted(trt: Trait): Boolean = !shiftedTraits.contains(trt)
+  def neverShifted(trt: Trait): Boolean =
+    !granular && !shiftedTraits.contains(trt)
 
   /** Key of a trait in itables, see StableHash.traitKey */
   def traitKey(trt: Trait): Int = traitKeys(trt)
@@ -234,7 +294,7 @@ private[scalanative] class Metadata(
 
   // A type test against T[] makes the class of T[] reachable
   private def isEmitted(trt: Trait): Boolean =
-    !isArrayMarker(trt) ||
+    !isArrayMarker(trt) || granular ||
       analysis.infos.contains(nir.Type.arrayClassOfMarker(trt.name))
 
   // Classes in pre-order of the class hierarchy, primitive types first

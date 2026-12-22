@@ -28,16 +28,21 @@ private[codegen] class VirtualTable(cls: linker.Class)(implicit
       impls(sig) = impl
     }
     slots.foreach { sig => addImpl(sig) }
-    // Sorted: slot order must not follow hash order of calls
-    cls.calls.toSeq
-      .filter(sig =>
-        !impls.contains(sig) && meta.analysis.targets(cls, sig).size > 1
-      )
-      .sortBy(_.mangle)
-      .foreach { sig =>
-        addSlot(sig)
-        addImpl(sig)
-      }
+    val sigs =
+      // Every method the class or its traits declare, so slots do not depend
+      // on the calls made by the rest of the program
+      if (meta.granular) meta.overridableMethods(cls)
+      // Sorted: slot order must not follow hash order of calls
+      else
+        cls.calls.toSeq
+          .filter(sig =>
+            !impls.contains(sig) && meta.analysis.targets(cls, sig).size > 1
+          )
+          .sortBy(_.mangle)
+    sigs.filterNot(impls.contains).foreach { sig =>
+      addSlot(sig)
+      addImpl(sig)
+    }
   }
   val value: nir.Val =
     nir.Val.ArrayValue(nir.Type.Ptr, slots.map(impls).toSeq)

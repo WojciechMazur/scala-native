@@ -81,6 +81,13 @@ sealed trait NativeConfig {
    */
   def emitTextualIR: Boolean
 
+  /** Shall code be generated without whole-program facts? Each library's code
+   *  then depends only on its own definitions and the declarations of its
+   *  dependencies, at the cost of fewer optimizations: virtual calls are
+   *  resolved statically only when the target cannot be overridden.
+   */
+  def useGranularBuild: Boolean
+
    // format: off
   /** Shall be compiled with multithreading support.
    *
@@ -305,6 +312,9 @@ sealed trait NativeConfig {
   /** Create a new config writing textual LLVM IR instead of bitcode, or not */
   def withEmitTextualIR(value: Boolean): NativeConfig
 
+  /** Create a new config with given granularBuild value */
+  def withGranularBuild(value: Boolean): NativeConfig
+
   /** Create a new config with support for multithreading */
   def withMultithreading(enabled: Boolean): NativeConfig
 
@@ -399,6 +409,7 @@ object NativeConfig {
       optimize = true,
       useIncrementalCompilation = true,
       emitTextualIR = false,
+      useGranularBuild = false,
       multithreading = None, // detect
       linktimeProperties = Map.empty,
       embedResources = false,
@@ -433,6 +444,7 @@ object NativeConfig {
       optimize: Boolean,
       useIncrementalCompilation: Boolean,
       emitTextualIR: Boolean,
+      useGranularBuild: Boolean,
       multithreading: Option[Boolean],
       linktimeProperties: LinktimeProperites,
       embedResources: Boolean,
@@ -519,6 +531,9 @@ object NativeConfig {
 
     def withEmitTextualIR(value: Boolean): NativeConfig =
       copy(emitTextualIR = value)
+
+    override def withGranularBuild(value: Boolean): NativeConfig =
+      copy(useGranularBuild = value)
 
     def withMultithreading(enabled: Boolean): NativeConfig =
       copy(multithreading = Some(enabled))
@@ -615,6 +630,7 @@ object NativeConfig {
           | - optimize                 $optimize
           | - incrementalCompilation:  $useIncrementalCompilation
           | - emitTextualIR:           $emitTextualIR
+          | - granularBuild:           $useGranularBuild
           | - multithreading           ${multithreading.getOrElse("detect")}
           | - linktimeProperties:      ${showMap(linktimeProperties)}
           | - embedResources:          $embedResources

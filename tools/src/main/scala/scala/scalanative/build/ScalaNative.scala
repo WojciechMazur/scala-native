@@ -66,9 +66,17 @@ private[scalanative] object ScalaNative {
         ) {
           // Capturing `analysis` would keep the unoptimized program in memory
           val entries = analysis.entries
+          // Empty unless the build is granular, see Reach.result
+          val declarations = analysis.declarations
           Interflow
             .optimize(config, analysis)
             .map(Link(config, entries, _))
+            .map {
+              case result: ReachabilityAnalysis.Result
+                  if config.compilerConfig.useGranularBuild =>
+                result.withDeclarations(declarations)
+              case result => result
+            }
         }
       }
     else {

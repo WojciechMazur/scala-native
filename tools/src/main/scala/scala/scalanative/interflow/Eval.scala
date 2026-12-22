@@ -415,6 +415,15 @@ private[interflow] trait Eval { self: Interflow =>
           else realType
         }
 
+        // Granular builds: other libraries may add implementations, so only
+        // targets that cannot be overridden are known
+        val openWorld = objty match {
+          case ExactClassRef(_, _)           => false
+          case ClassRef(_) if !sig.isVirtual => false
+          case ScopeRef(scope) if granular   =>
+            cannotBeOverridden(scope, sig).isEmpty
+          case _ => false
+        }
         val targets = objty match {
           case nir.Type.Null =>
             Seq.empty
@@ -422,6 +431,8 @@ private[interflow] trait Eval { self: Interflow =>
             cls.resolve(sig).toSeq
           case ClassRef(cls) if !sig.isVirtual =>
             cls.resolve(sig).toSeq
+          case ScopeRef(scope) if granular && !openWorld =>
+            cannotBeOverridden(scope, sig).toSeq
           case ScopeRef(scope) =>
             val targets = analysis.targets(scope, sig)
             // Visit the targets of polymorphic calls once, not per call site
@@ -433,7 +444,10 @@ private[interflow] trait Eval { self: Interflow =>
             bailOut
         }
 
-        if (targets.size == 0) {
+        if (openWorld) {
+          targets.foreach(visitRoot)
+          delay(nir.Op.Method(materialize(obj), sig))
+        } else if (targets.size == 0) {
           emit(nir.Op.Method(materialize(obj), sig))
           nir.Val.Zero(nir.Type.Nothing)
         } else if (targets.size == 1) {
@@ -489,8 +503,9 @@ private[interflow] trait Eval { self: Interflow =>
         def neverIs(scope: ScopeInfo): Boolean =
           (scope, refty) match {
             case (cls: Class, ScopeRef(target: Class)) => !target.is(cls)
-            case (cls: Class, _)                       => cls.subclasses.isEmpty
-            case _                                     => false
+            case (cls: Class, _)                       =>
+              if (granular) cls.attrs.isFinal else cls.subclasses.isEmpty
+            case _ => false
           }
         def objNotNull =
           delay(nir.Op.Comp(nir.Comp.Ine, nir.Rt.Object, obj, nir.Val.Null))

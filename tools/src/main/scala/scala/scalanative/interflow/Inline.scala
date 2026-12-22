@@ -76,7 +76,14 @@ private[interflow] trait Inline { self: Interflow =>
         // A throw of an exception that the callee does not allocate, such
         // as a preallocated signal, becomes a jump to the handler of the call
         def throwsToHandler = state.inTryRegion && throwsPreallocated(defn)
+        // Granular builds inline code of another library only when it must be
+        // inlined, so libraries do not depend on each other's method bodies
+        def isOtherUnit =
+          granular && currentUnit.isDefined &&
+            Interflow.unitOf(defn) != currentUnit
         val shall = mode match {
+          case _ if isOtherUnit =>
+            alwaysInline
           case build.Mode.Debug =>
             alwaysInline || isCtor
           case build.Mode.ReleaseFast =>

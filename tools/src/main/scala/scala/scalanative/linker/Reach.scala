@@ -39,6 +39,7 @@ private[linker] class Reach(
       pos: nir.SourcePosition
   )
   private val delayedMethods = mutable.Set.empty[DelayedMethod]
+  private def granular = config.compilerConfig.useGranularBuild
   private val lambdaDescriptors =
     mutable.Map.empty[nir.Global.Top, nir.LambdaDescriptor]
   private val synthesizedNames = mutable.Set.empty[nir.Global.Top]
@@ -53,7 +54,7 @@ private[linker] class Reach(
   if (injects.nonEmpty) {
     injects.groupBy(_.name.top).foreach {
       case (owner, defns) =>
-        val buf = mutable.Map.empty[nir.Global, nir.Defn]
+        val buf = mutable.LinkedHashMap.empty[nir.Global, nir.Defn]
         loaded.update(owner, buf)
         defns.foreach(defn => buf.update(defn.name, defn))
     }
@@ -115,7 +116,10 @@ private[linker] class Reach(
         dynsigs = dynsigs.toSeq.sortBy(_.mangle),
         dynimpls = dynimpls.toSeq.sorted(nir.Global.globalOrdering),
         resolvedVals = resolvedNirValues,
-        foundServiceProviders = foundServiceProviders
+        foundServiceProviders = foundServiceProviders,
+        declarations =
+          if (granular) loaded
+          else Map.empty
       )
     else
       new ReachabilityAnalysis.Failure(
@@ -195,7 +199,9 @@ private[linker] class Reach(
         .fold[Unit] {
           if (!ignoreIfUnavailable) addMissing(global)
         } { defns =>
-          val scope = mutable.Map.empty[nir.Global, nir.Defn]
+          // Keep the declaration order, field layouts in granular builds
+          // follow it
+          val scope = mutable.LinkedHashMap.empty[nir.Global, nir.Defn]
           defns.foreach { defn => scope(defn.name) = defn }
           loaded(owner) = scope
         }
@@ -390,6 +396,7 @@ private[linker] class Reach(
       case defn: nir.Defn.Define =>
         (resolveLinktimeDefine(_))
           .andThen(resolveDefineIntrinsics)
+          .andThen(if (granular) LambdaClasses.withOwners(_) else identity)
           .apply(defn)
 
       case _ => defn
@@ -1089,7 +1096,9 @@ private[linker] class Reach(
       desc: nir.LambdaDescriptor
   )(implicit srcPosition: nir.SourcePosition): Boolean = {
     val name = desc.genericClassName
-    loadSynthesized(name)(LambdaClasses.synthesizeGeneric(desc))
+    loadSynthesized(name)(
+      LambdaClasses.synthesizeGeneric(desc)(positionOfOwner(desc))
+    )
     classInfo(name).foreach { cls =>
       cls.lambdaDescriptor = Some(desc)
       reachGlobal(desc.implField)
@@ -1097,6 +1106,12 @@ private[linker] class Reach(
     }
     false
   }
+
+  /** The synthesized class of a lambda is emitted with the code of its owner */
+  private def positionOfOwner(desc: nir.LambdaDescriptor): nir.SourcePosition =
+    desc.owner
+      .flatMap(lookup(_, ignoreIfUnavailable = true))
+      .fold(nir.SourcePosition.NoPosition)(_.pos)
 
   /** Re-linking after optimization reuses the (optimized) definitions of a
    *  synthesized class, a classpath class must not take its name
@@ -1119,7 +1134,7 @@ private[linker] class Reach(
       name: nir.Global.Top,
       defns: Seq[nir.Defn]
   ): Unit = {
-    val scope = mutable.Map.empty[nir.Global, nir.Defn]
+    val scope = mutable.LinkedHashMap.empty[nir.Global, nir.Defn]
     defns.foreach(defn => scope(defn.name) = defn)
     loaded(name) = scope
   }
@@ -1136,7 +1151,9 @@ private[linker] class Reach(
           )
       case None =>
         lambdaDescriptors(name) = desc
-        loadSynthesized(name)(LambdaClasses.synthesize(desc))
+        loadSynthesized(name)(
+          LambdaClasses.synthesize(desc)(positionOfOwner(desc))
+        )
         classInfo(name).foreach { cls =>
           cls.lambdaDescriptor = Some(desc)
           // Fields are always written when lowering Op.Lambda

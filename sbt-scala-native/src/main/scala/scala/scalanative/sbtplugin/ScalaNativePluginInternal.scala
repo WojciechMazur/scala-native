@@ -134,6 +134,7 @@ object ScalaNativePluginInternal {
         .withMode(Discover.mode())
         .withOptimize(Discover.optimize())
         .withEmitTextualIR(Discover.emitTextualIR())
+        .withGranularBuild(Discover.granularBuild())
     },
     ThisBuild / nativeConfig := (Global / nativeConfig).value,
     nativeWarnOldJVM := {

@@ -317,7 +317,7 @@ private[codegen] object Generate {
           val cond = nir.Val.Local(fresh(), nir.Type.Bool)
           val alloc = nir.Val.Local(fresh(), clsTy)
 
-          if (cls.isConstantModule) {
+          if (meta.isConstantModule(cls)) {
             val instanceName = name.member(nir.Sig.Generated("instance"))
             buf += genStaticInstance(instanceName, meta.layouts.ObjectHeader.layout, staticHeader(cls))
           } else {
@@ -598,6 +598,13 @@ private[codegen] object Generate {
     val RegisterReflectiveProxies = nir.Val.Global(RegisterReflectiveProxiesDecl.name, nir.Type.Ptr)
 
   }
+
+  /** Definitions emitted once per program: entry points and the reflective proxy table. */
+  def programDefinitions: Set[nir.Global] = Set(
+    Impl.MainName,
+    Impl.LibraryInitName,
+    ReflectiveProxyTable.name
+  )
 
   def depends(implicit platform: PlatformInfo): Seq[nir.Global] = {
     Seq(

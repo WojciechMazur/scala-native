@@ -52,6 +52,41 @@ jobs:
           SCALANATIVE_OPTIMIZE: ${{ matrix.optimize }}
         run: sbt "test-runtime-native ${{ matrix.scala }}"
 
+  # Code generated without whole-program facts, library units compiled apart
+  runtime-granular:
+    name: Runtime granular ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: whole program (3)
+            units: false
+            dynamic: false
+          - name: static units (3)
+            units: true
+            dynamic: false
+          - name: dynamic units (3)
+            units: true
+            dynamic: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+      - uses: ./.github/actions/restore-build-outputs
+        with:
+          scala-version: "3"
+      - name: Run tests
+        timeout-minutes: 60
+        env:
+          SCALANATIVE_MODE: debug
+          SCALANATIVE_GC: immix
+          SCALANATIVE_GRANULAR: true
+          SCALANATIVE_GRANULAR_UNITS: ${{ matrix.units }}
+          SCALANATIVE_GRANULAR_DYNAMIC: ${{ matrix.dynamic }}
+        run: sbt "test-runtime-native 3"
+
   runtime-extended:
     name: Runtime ${{ matrix.name }}
     if: inputs.extended

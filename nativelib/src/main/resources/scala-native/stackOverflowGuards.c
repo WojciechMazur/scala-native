@@ -465,7 +465,8 @@ void scalanative_StackOverflowGuards_setup(bool isMainThread) {
     setupSignalHandlerAltstack();
     if (isMainThread) {
         setupSignalHandler(SIGSEGV);
-#if (defined(__APPLE__) && defined(__MACH__))
+// Cosmopolitan binaries run on macOS as well
+#if (defined(__APPLE__) && defined(__MACH__)) || defined(__COSMOPOLITAN__)
         setupSignalHandler(SIGBUS);
 #endif // Apple
         isHandlerConfigured = true;

@@ -1,6 +1,6 @@
 #if defined(SCALANATIVE_COMPILE_ALWAYS) || defined(__SCALANATIVE_DELIMCC_MULTISHOT)
 
-#if defined(__x86_64__) && (defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__))
+#if defined(__x86_64__) && (defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__COSMOPOLITAN__))
 
 /* ----------------------------------------------------------------------------
   Copyright (c) 2016, Microsoft Research, Daan Leijen
@@ -280,6 +280,7 @@ notes:
 - On Apple and Windows ARM64, x18 is reserved by the platform and must not be carried
   across cross-thread longjmp. We keep its slot in the jump buffer reserved
   for layout compatibility, but do not save or restore it there.
+- The same goes for x18 and x28, the thread pointer, on Cosmopolitan.
 
 jump_buf layout:
    0: x18 (reserved on Apple and Windows)
@@ -321,7 +322,7 @@ jump_buf layout:
 .balign 4
 /* called with x0: &jmp_buf */
 _lh_setjmp:                 
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(__APPLE__) || defined(_WIN32) || defined(__COSMOPOLITAN__)
     str   xzr,      [x0], #8
     str   x19,      [x0], #8
 #else
@@ -331,7 +332,11 @@ _lh_setjmp:
     stp   x22, x23, [x0], #16
     stp   x24, x25, [x0], #16
     stp   x26, x27, [x0], #16
+#if defined(__COSMOPOLITAN__)
+    stp   xzr, x29, [x0], #16
+#else
     stp   x28, x29, [x0], #16   /* x28 and fp */
+#endif
     mov   x10, sp               /* sp to x10 */
     stp   x30, x10, [x0], #16   /* lr and sp */
     /* store fp control and status */
@@ -350,7 +355,7 @@ _lh_setjmp:
 .balign 4
 /* called with x0: &jmp_buf, x1: value to return */
 _lh_longjmp:
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(__APPLE__) || defined(_WIN32) || defined(__COSMOPOLITAN__)
     add   x0, x0, #8
     ldr   x19,      [x0], #8
 #else
@@ -360,7 +365,11 @@ _lh_longjmp:
     ldp   x22, x23, [x0], #16
     ldp   x24, x25, [x0], #16
     ldp   x26, x27, [x0], #16
+#if defined(__COSMOPOLITAN__)
+    ldp   xzr, x29, [x0], #16
+#else
     ldp   x28, x29, [x0], #16   /* x28 and fp */
+#endif
     ldp   x30, x10, [x0], #16   /* lr and sp */
     mov   sp,  x10
     /* load fp control and status */

@@ -97,9 +97,10 @@ object LinktimeInfo {
   /** `Continuations.multi` */
   @resolvedAtLinktime()
   def isMultiShotContinuationsSupported: Boolean =
-    (isLinux || isApple || isFreeBSD || isOpenBSD || isNetBSD || isWindows) &&
+    ((isLinux || isApple || isFreeBSD || isOpenBSD || isNetBSD || isWindows) &&
       !is32BitPlatform &&
-      (target.arch == "x86_64" || target.arch == "aarch64")
+      (target.arch == "x86_64" || target.arch == "aarch64")) ||
+      isCosmopolitan // x86_64 and aarch64
 
   /** `Continuations` and `Continuations.single`. */
   @resolvedAtLinktime()

@@ -25,7 +25,7 @@
 #define JMPBUF_FRAME_POINTER_OFFSET (88 / 8)
 #elif defined(__x86_64__) &&                                                   \
     (defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) ||       \
-     defined(__OpenBSD__) || defined(__NetBSD__))
+     defined(__OpenBSD__) || defined(__NetBSD__) || defined(__COSMOPOLITAN__))
 #define ASM_JMPBUF_SIZE 72
 #define JMPBUF_STACK_POINTER_OFFSET (16 / 8)
 #define JMPBUF_FRAME_POINTER_OFFSET (24 / 8)
@@ -40,6 +40,12 @@
 #define JMPBUF_FRAME_POINTER_OFFSET (24 / 8)
 #else
 #error "Unsupported platform"
+#endif
+
+#if defined(__clang__)
+#define NO_TAIL_CALLS __attribute__((disable_tail_calls))
+#else
+#define NO_TAIL_CALLS __attribute__((optimize("no-optimize-sibling-calls")))
 #endif
 
 #ifdef SCALANATIVE_DELIMCC_DEBUG
@@ -347,9 +353,9 @@ __continuation_boundary_impl(void **btm, ContinuationBody *body, void *arg) {
 
 // boundary : BoundaryFn -> Result
 // Result MUST BE HEAP ALLOCATED
+NO_TAIL_CALLS
 void *scalanative_continuation_multishot_boundary(ContinuationBody *body,
-                                                  void *arg)
-    __attribute__((disable_tail_calls)) {
+                                                  void *arg) {
     volatile void *boundary_arg = arg;
     return _lh_boundary_entry(body, (void *)boundary_arg);
 }
@@ -512,11 +518,8 @@ void *scalanative_continuation_multishot_boundary_probe(void) {
 }
 
 // suspend[T, R] : BoundaryLabel[T] -> T -> R
-NO_SANITIZE
-void *scalanative_continuation_multishot_suspend(ContinuationBoundaryLabel b,
-                                                 SuspendFn *f, void *arg,
-                                                 void *alloc_arg)
-    __attribute__((disable_tail_calls)) {
+NO_SANITIZE NO_TAIL_CALLS void *scalanative_continuation_multishot_suspend(
+    ContinuationBoundaryLabel b, SuspendFn *f, void *arg, void *alloc_arg) {
     volatile void *suspend_arg = arg;
     volatile void *suspend_alloc_arg = alloc_arg;
     void *stack_top = _lh_get_sp();
@@ -838,8 +841,9 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
     } while (0)
 
 #if defined(__aarch64__)
-#if defined(__APPLE__) || defined(_WIN32)
-/* x18 is the platform register on Apple and Windows (per-thread TLS base).
+#if defined(__APPLE__) || defined(_WIN32) || defined(__COSMOPOLITAN__)
+/* x18 is the platform register on Apple and Windows (per-thread TLS base),
+   and so on Cosmopolitan, where setjmp.S keeps the slot of x28 null too.
    It must never be saved, restored, or rebased across carrier threads.
    setjmp.S keeps slot 0 reserved for layout compatibility, but leaves x18
    untouched there and stores x19 at slot 1. */
@@ -876,7 +880,7 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
 #endif
 #elif defined(__x86_64__) &&                                                   \
     (defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) ||       \
-     defined(__OpenBSD__) || defined(__NetBSD__))
+     defined(__OpenBSD__) || defined(__NetBSD__) || defined(__COSMOPOLITAN__))
 #define jmpbuf_fix_general_registers(buf)                                      \
     do {                                                                       \
         jmpbuf_fix_slot_if_stack_addr((buf), 1); /* rbx */                     \

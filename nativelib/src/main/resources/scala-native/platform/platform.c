@@ -287,15 +287,6 @@ size_t scalanative_page_size() {
 }
 
 #if defined(__COSMOPOLITAN__)
-#include <stdint.h>
-// Waits on macOS. Cosmopolitan passes 0 microseconds for an expired deadline,
-// which the kernel takes as no timeout: timed waits would never end.
-int __real_ulock_wait(uint32_t op, void *addr, uint64_t value, uint32_t micros);
-int __wrap_ulock_wait(uint32_t op, void *addr, uint64_t value,
-                      uint32_t micros) {
-    return __real_ulock_wait(op, addr, value, micros ? micros : 1);
-}
-
 #include <cosmo.h>
 #include <libc/runtime/symbols.internal.h>
 #include <limits.h>

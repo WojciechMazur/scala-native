@@ -6,7 +6,6 @@ import java.nio.file.{Files, Path}
 import java.{util => ju}
 
 import scala.scalanative.libc.{signal => csig, stdlib}
-import scala.scalanative.posix.errno.{EPERM, errno}
 import scala.scalanative.posix.{signal => psig, unistd}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
@@ -156,31 +155,6 @@ private[process] object LinuxProcessTable extends UnixProcessTable {
       case null => null
       case s    => splitNul(s)
     }
-}
-
-/** What POSIX alone tells: whether a known process exists. Used by Cosmopolitan
- *  binaries not running on Linux.
- */
-private[process] object BasicProcessTable extends UnixProcessTable {
-  import ProcessTable._
-
-  override protected def stat(pid: Long, details: Boolean): Entry = {
-    val self = currentPid()
-    def exists = pid > 0 &&
-      (psig.kill(pid.toInt, 0) == 0 || errno == EPERM)
-    if (pid == self)
-      new Entry(pid, unistd.getppid().toLong, Unknown, uid = ownUid)
-    else if (exists) new Entry(pid, Unknown, Unknown)
-    else null
-  }
-
-  private def ownUid: Long = unistd.geteuid().toLong
-
-  override def list(): ju.List[Entry] =
-    ju.Collections.singletonList(entry(currentPid()))
-
-  override protected def executable(pid: Long): String = null
-  override protected def argv(pid: Long): Array[String] = null
 }
 
 /** macOS and the BSDs, see process_info.c */

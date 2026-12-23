@@ -372,9 +372,10 @@ private[scalanative] object LLVM {
       if (config.targetsWindows || config.targetsApple || config.targetsCosmopolitan)
         Nil
       else List("-Wl,--as-needed")
-    // See __wrap_ulock_wait in platform.c
+    // See platform/cosmopolitan.c
     val cosmopolitanFlags =
-      if (config.targetsCosmopolitan) List("-Wl,--wrap=ulock_wait")
+      if (config.targetsCosmopolitan)
+        List("-Wl,--wrap=ulock_wait", "-Wl,--wrap=getifaddrs")
       else Nil
     val linkopts =
       asNeededLinkerFlags ++ cosmopolitanFlags ++ config.linkingOptions ++ links

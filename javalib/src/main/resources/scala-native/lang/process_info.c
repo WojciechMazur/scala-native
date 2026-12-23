@@ -1,16 +1,21 @@
 #if defined(SCALANATIVE_COMPILE_ALWAYS) ||                                     \
     defined(__SCALANATIVE_JAVALIB_PROCESS_INFO)
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) ||       \
-    defined(__OpenBSD__)
+    defined(__OpenBSD__) || defined(__COSMOPOLITAN__)
 
 /* Process table queries for java.lang.ProcessHandle on macOS and the BSDs,
  * which need the per-OS sysctl structures. Linux reads /proc from Scala.
  *
  * Times are in epoch milliseconds (start) and nanoseconds (CPU), unknown
- * values -1. Returned buffers are malloc'ed and freed by the caller.
+ * values -1. A Cosmopolitan binary asks macOS, elsewhere it only knows whether
+ * a process exists. Returned buffers are malloc'ed and freed by the caller.
  */
 
+#if defined(__COSMOPOLITAN__)
+#define _COSMO_SOURCE // for sysctl and IsXnu
+#endif
 #include <errno.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +38,38 @@
 #include <sys/param.h>
 #include <sys/proc.h>
 #include <sys/sysctl.h>
+#elif defined(__COSMOPOLITAN__)
+#include <libc/dce.h>
+#include <cosmo.h>
+#include <signal.h>
+#include <sys/time.h>
+#define CTL_KERN 1
+#define KERN_PROC 14
+#define KERN_PROC_ALL 0
+#define KERN_PROC_PID 1
+#define KERN_PROCARGS2 49
+#define SZOMB 5
+typedef unsigned int u_int;
+// The used fields of struct kinfo_proc of 64-bit macOS
+struct kinfo_proc {
+    struct {
+        int64_t tv_sec;
+        int32_t tv_usec;
+    } p_starttime;
+    char pad0[20];
+    char p_stat;
+    int32_t p_pid;
+    char pad1[376];
+    uint32_t cr_uid;
+    char pad2[136];
+    int32_t e_ppid;
+    char pad3[84];
+};
+_Static_assert(offsetof(struct kinfo_proc, p_stat) == 36, "p_stat");
+_Static_assert(offsetof(struct kinfo_proc, p_pid) == 40, "p_pid");
+_Static_assert(offsetof(struct kinfo_proc, cr_uid) == 420, "cr_uid");
+_Static_assert(offsetof(struct kinfo_proc, e_ppid) == 560, "e_ppid");
+_Static_assert(sizeof(struct kinfo_proc) == 648, "kinfo_proc");
 #endif
 
 typedef struct sn_process_stat {
@@ -95,6 +132,32 @@ static int fill_kinfo(const sn_kinfo *kp, sn_process_stat *out, int details) {
     return 0;
 }
 
+#elif defined(__COSMOPOLITAN__)
+
+static int fill_kinfo(const sn_kinfo *kp, sn_process_stat *out, int details) {
+    (void)details;
+    if (kp->p_stat == SZOMB)
+        return -1;
+    out->pid = kp->p_pid;
+    out->ppid = kp->e_ppid;
+    out->startMillis =
+        kp->p_starttime.tv_sec * 1000 + kp->p_starttime.tv_usec / 1000;
+    out->uid = kp->cr_uid;
+    out->cpuNanos = -1;
+    return 0;
+}
+
+static int posix_stat(int pid, sn_process_stat *out) {
+    int self = pid == getpid();
+    if (pid <= 0 || (!self && kill(pid, 0) != 0 && errno != EPERM))
+        return -1;
+    out->pid = pid;
+    out->ppid = self ? getppid() : -1;
+    out->uid = self ? geteuid() : -1;
+    out->startMillis = out->cpuNanos = -1;
+    return 0;
+}
+
 #elif defined(__FreeBSD__)
 
 static int fill_kinfo(const sn_kinfo *kp, sn_process_stat *out, int details) {
@@ -150,7 +213,7 @@ static u_int kinfo_mib(int *mib, int pid) {
     mib[1] = KERN_PROC;
     mib[2] = pid >= 0 ? KERN_PROC_PID : KERN_PROC_ALL;
     mib[3] = pid >= 0 ? pid : 0;
-#if defined(__APPLE__) || defined(__FreeBSD__)
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__COSMOPOLITAN__)
 #if defined(__FreeBSD__)
     if (pid < 0)
         mib[2] = KERN_PROC_PROC; // processes, not threads
@@ -167,6 +230,10 @@ static u_int kinfo_mib(int *mib, int pid) {
 }
 
 int scalanative_process_stat(int pid, sn_process_stat *out, int details) {
+#if defined(__COSMOPOLITAN__)
+    if (!IsXnu())
+        return posix_stat(pid, out);
+#endif
     int mib[6];
     sn_kinfo kp;
     size_t size = sizeof(kp);
@@ -178,6 +245,13 @@ int scalanative_process_stat(int pid, sn_process_stat *out, int details) {
 
 /* Live processes without CPU time and uid, or NULL. */
 sn_process_stat *scalanative_process_list(int *count) {
+#if defined(__COSMOPOLITAN__)
+    if (!IsXnu()) {
+        sn_process_stat *self = (sn_process_stat *)malloc(sizeof(*self));
+        *count = self != NULL && posix_stat(getpid(), self) == 0;
+        return self;
+    }
+#endif
     int mib[6];
     size_t size;
     sn_kinfo *kp = (sn_kinfo *)sysctl_alloc(mib, kinfo_mib(mib, -1), &size);
@@ -210,6 +284,15 @@ char *scalanative_process_executable(int pid) {
 #endif
     size_t len;
     return sysctl_alloc(mib, 4, &len);
+#elif defined(__COSMOPOLITAN__)
+    if (pid == getpid()) // rather than the APE loader
+        return strdup(GetProgramExecutableName());
+    size_t size;
+    int mib[3] = {CTL_KERN, KERN_PROCARGS2, pid};
+    char *raw = IsXnu() ? sysctl_alloc(mib, 3, &size) : NULL;
+    if (raw != NULL) // argc, executable path
+        memmove(raw, raw + sizeof(int), size - sizeof(int));
+    return raw;
 #else
     (void)pid;
     return NULL;
@@ -218,7 +301,11 @@ char *scalanative_process_executable(int pid) {
 
 /* Arguments, including argv[0], each followed by NUL. */
 char *scalanative_process_arguments(int pid, size_t *len) {
-#if defined(__APPLE__)
+#if defined(__COSMOPOLITAN__)
+    if (!IsXnu())
+        return NULL;
+#endif
+#if defined(__APPLE__) || defined(__COSMOPOLITAN__)
     int mib[3] = {CTL_KERN, KERN_PROCARGS2, pid};
 #elif defined(__FreeBSD__)
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ARGS, pid};
@@ -230,7 +317,7 @@ char *scalanative_process_arguments(int pid, size_t *len) {
     if (raw == NULL)
         return NULL;
     char *dst = raw;
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__COSMOPOLITAN__)
     // argc, executable path, NUL padding, then the argv strings
     int argc;
     char *p = raw + sizeof(int), *end = raw + size;
@@ -238,7 +325,17 @@ char *scalanative_process_arguments(int pid, size_t *len) {
     p += strnlen(p, end - p);
     while (p < end && *p == '\0')
         p++;
+    int first = 0;
+#if defined(__COSMOPOLITAN__)
+    // The APE loader is started with the program and its arguments
+    if (strstr(raw + sizeof(int), "/.ape-") != NULL)
+        first = 1;
+#endif
     for (int i = 0; i < argc && p < end; i++) {
+        if (i < first) {
+            p += strnlen(p, end - p - 1) + 1;
+            continue;
+        }
         size_t n = strnlen(p, end - p - 1) + 1;
         memmove(dst, p, n);
         dst += n;

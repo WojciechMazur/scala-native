@@ -54,7 +54,7 @@ private[process] object ProcessTable {
     else if (LinktimeInfo.isCosmopolitan) {
       // The OS is known at runtime, only Linux has this file
       if (new java.io.File("/proc/self/stat").exists()) LinuxProcessTable
-      else BasicProcessTable
+      else SysctlProcessTable
     } else SysctlProcessTable
 
   /** Whether a start time read now may belong to a process started at

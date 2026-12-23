@@ -11,9 +11,10 @@
 #include <stddef.h>
 
 #if defined(__COSMOPOLITAN__)
-// Cosmopolitan has no if_nameindex(3) family. Built on getifaddrs(3), which
-// lists only interfaces with an address, and on ioctls it numbers 0 on the
-// OSes without them: there, e.g. on macOS, the indices are not known.
+// Cosmopolitan has no if_nameindex(3) family. Built on getifaddrs(3), see
+// platform/cosmopolitan.c in nativelib. The ioctls for indices are numbered 0
+// on the OSes without them, on macOS the AF_LINK entries have the indices.
+#define XNU_AF_LINK 18
 #include <errno.h>
 #include <ifaddrs.h>
 #include <stdlib.h>
@@ -43,12 +44,38 @@ static int interfaceIoctl(unsigned long request, struct ifreq *ifr) {
     return status;
 }
 
+// The macOS entry of the interface with the name or, if NULL, the index
+static int findLink(const char *name, unsigned int index, char *foundName) {
+    struct ifaddrs *addrs;
+    if (getifaddrs(&addrs) != 0)
+        return 0;
+    int found = 0;
+    for (struct ifaddrs *it = addrs; it != NULL && !found; it = it->ifa_next) {
+        if (it->ifa_addr == NULL || it->ifa_addr->sa_family != XNU_AF_LINK)
+            continue;
+        unsigned short linkIndex; // sdl_index
+        memcpy(&linkIndex, (char *)it->ifa_addr + 2, sizeof(linkIndex));
+        if (name != NULL ? strcmp(it->ifa_name, name) == 0
+                         : linkIndex == index) {
+            found = linkIndex;
+            if (foundName != NULL)
+                strcpy(foundName, it->ifa_name);
+        }
+    }
+    freeifaddrs(addrs);
+    if (!found)
+        errno = ENXIO;
+    return found;
+}
+
 unsigned int if_nametoindex(const char *ifname) {
     struct ifreq ifr = {0};
     if (strlen(ifname) >= IF_NAMESIZE) {
         errno = ENODEV;
         return 0;
     }
+    if (SIOCGIFINDEX == 0)
+        return findLink(ifname, 0, NULL);
     strcpy(ifr.ifr_name, ifname);
     if (interfaceIoctl(SIOCGIFINDEX, &ifr) != 0)
         return 0;
@@ -57,6 +84,8 @@ unsigned int if_nametoindex(const char *ifname) {
 
 char *if_indextoname(unsigned int ifindex, char *ifname) {
     struct ifreq ifr = {0};
+    if (SIOCGIFNAME == 0)
+        return findLink(NULL, ifindex, ifname) ? ifname : NULL;
     ifr.ifr_ifindex = (int)ifindex;
     if (interfaceIoctl(SIOCGIFNAME, &ifr) != 0)
         return NULL;

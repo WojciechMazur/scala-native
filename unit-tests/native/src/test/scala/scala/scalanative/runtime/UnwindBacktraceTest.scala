@@ -8,7 +8,7 @@ import org.junit.Test
 
 import scala.scalanative.junit.utils.AssumesHelper
 import scala.scalanative.meta.LinktimeInfo.{
-  isApple, isCosmopolitan, isWindows, target
+  isApple, isWindows, target
 }
 import scala.scalanative.unsafe._
 
@@ -146,12 +146,8 @@ class UnwindBacktraceTest {
   @Test def backtraceOnMainThreadFinishes(): Unit = {
     // assumeFalse still links the calls. Windows has no dladdr or Itanium
     // _Unwind_*, so the calls themselves have to be link-time dead.
-    // Cosmopolitan binaries are static, without dladdr
-    assumeFalse(
-      "unwind backtrace is not available",
-      isWindows || isCosmopolitan
-    )
-    if (isWindows || isCosmopolitan) ()
+    assumeFalse("unwind backtrace is not available", isWindows)
+    if (isWindows) ()
     else checkMainThread()
   }
 
@@ -164,11 +160,8 @@ class UnwindBacktraceTest {
   }
 
   @Test def backtraceOnWorkerReachesThreadStart(): Unit = {
-    assumeFalse(
-      "unwind backtrace is not available",
-      isWindows || isCosmopolitan
-    )
-    if (isWindows || isCosmopolitan) ()
+    assumeFalse("unwind backtrace is not available", isWindows)
+    if (isWindows) ()
     else checkWorker()
   }
 

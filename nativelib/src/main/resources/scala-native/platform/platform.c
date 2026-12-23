@@ -210,7 +210,13 @@ void scalanative_set_os_props(void (*add_prop)(const char *, const char *)) {
 #else
     struct utsname name;
     if (uname(&name) == 0) {
-        add_prop("os.name", name.sysname);
+#if defined(__COSMOPOLITAN__)
+        // as on JVM, the same binary also runs on macOS
+        if (strcmp("Darwin", name.sysname) == 0)
+            add_prop("os.name", "Mac OS X");
+        else
+#endif
+            add_prop("os.name", name.sysname);
         add_prop("os.version", name.release);
     }
 #endif

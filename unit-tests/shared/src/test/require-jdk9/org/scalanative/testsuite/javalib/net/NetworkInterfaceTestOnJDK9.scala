@@ -38,10 +38,6 @@ class NetworkInterfaceTestOnJDK9 {
 
   @Test def instanceInetAddresses(): Unit = {
     assumeFalse("Not implemented in Windows", Platform.isWindows)
-    assumeFalse(
-      "Cosmopolitan libc has no if_nameindex(3)",
-      Platform.isCosmopolitan
-    )
 
     val lbIf = NetworkInterface.getByName(localhostIf)
     assertNotNull(lbIf)

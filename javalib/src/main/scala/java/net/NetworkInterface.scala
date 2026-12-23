@@ -569,7 +569,7 @@ object NetworkInterface {
   }
 
   private def unixImplGetHardwareAddress(ifName: String): Array[Byte] = {
-    if (LinktimeInfo.isLinux)
+    if (LinktimeInfo.isLinux || LinktimeInfo.isCosmopolitan)
       linuxImplGetHardwareAddress(ifName)
     else
       macOsImplGetHardwareAddress(ifName)
@@ -602,48 +602,51 @@ object NetworkInterface {
   }
 
   private def linuxImplGetHardwareAddress(ifName: String): Array[Byte] =
-    Zone.acquire { implicit z =>
-      // acknowledge:
-      //   https://www.geekpage.jp/en/programming/linux-network/get-macaddr.php
+    // 0 in a Cosmopolitan binary running on an OS without this ioctl
+    if (unixIf.SIOCGIFHWADDR == 0) new Array[Byte](0)
+    else
+      Zone.acquire { implicit z =>
+        // acknowledge:
+        //   https://www.geekpage.jp/en/programming/linux-network/get-macaddr.php
 
-      val request = stackalloc[unixIf.ifreq_hwaddress]()
+        val request = stackalloc[unixIf.ifreq_hwaddress]()
 
-      strncpy(
-        request.at1.asInstanceOf[CString],
-        toCString(ifName),
-        (unixIf.IFNAMSIZ - 1).toUSize
-      )
+        strncpy(
+          request.at1.asInstanceOf[CString],
+          toCString(ifName),
+          (unixIf.IFNAMSIZ - 1).toUSize
+        )
 
-      val saP = request.at2.asInstanceOf[Ptr[sockaddr]]
-      saP.sa_family = AF_INET.toUShort
+        val saP = request.at2.asInstanceOf[Ptr[sockaddr]]
+        saP.sa_family = AF_INET.toUShort
 
-      val fd = linuxImplGetIoctlFd()
+        val fd = linuxImplGetIoctlFd()
 
-      try {
-        val status =
-          ioctl(fd, unixIf.SIOCGIFHWADDR, request.asInstanceOf[Ptr[Byte]]);
-        if (status != 0) {
-          val msg = LibcExt.strError()
-          throw new SocketException(s"ioctl SIOCGIFHWADDR failed: ${msg}\n")
+        try {
+          val status =
+            ioctl(fd, unixIf.SIOCGIFHWADDR, request.asInstanceOf[Ptr[Byte]]);
+          if (status != 0) {
+            val msg = LibcExt.strError()
+            throw new SocketException(s"ioctl SIOCGIFHWADDR failed: ${msg}\n")
+          }
+        } finally {
+          unistd.close(fd)
         }
-      } finally {
-        unistd.close(fd)
+
+        val hwAddress = new Array[Byte](6)
+        val hwAddrBytes = request.at2.sa_data
+
+        var j = 0
+        while (j < 6) {
+          hwAddress(j) = hwAddrBytes(j)
+          j += 1
+        }
+
+        hwAddress
       }
-
-      val hwAddress = new Array[Byte](6)
-      val hwAddrBytes = request.at2.sa_data
-
-      var j = 0
-      while (j < 6) {
-        hwAddress(j) = hwAddrBytes(j)
-        j += 1
-      }
-
-      hwAddress
-    }
 
   private def unixImplGetIfMTU(ifName: String): Int = {
-    if (LinktimeInfo.isLinux)
+    if (LinktimeInfo.isLinux || LinktimeInfo.isCosmopolitan)
       linuxImplGetIfMTU(ifName)
     else
       macOsImplGetIfMTU(ifName)
@@ -693,7 +696,7 @@ object NetworkInterface {
   }
 
   private def unixImplGetIfFlags(ifName: String): Short = {
-    if (LinktimeInfo.isLinux)
+    if (LinktimeInfo.isLinux || LinktimeInfo.isCosmopolitan)
       linuxImplGetIfFlags(ifName)
     else
       macOsImplGetIfFlags(ifName)
@@ -944,13 +947,13 @@ private object unixIf {
   def IFF_RUNNING: CInt = extern
 
   @name("scalanative_siocgifflags")
-  def SIOCGIFFLAGS: CInt = extern
+  def SIOCGIFFLAGS: CLong = extern
 
   @name("scalanative_siocgifhwaddr")
-  def SIOCGIFHWADDR: CInt = extern
+  def SIOCGIFHWADDR: CLong = extern
 
   @name("scalanative_siocgifmtu")
-  def SIOCGIFMTU: CInt = extern
+  def SIOCGIFMTU: CLong = extern
 
   @name("scalanative_iff_up")
   def IFF_UP: CInt = extern

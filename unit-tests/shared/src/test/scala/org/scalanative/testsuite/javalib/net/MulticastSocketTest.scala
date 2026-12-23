@@ -59,8 +59,8 @@ class MulticastSocketTest {
 
   @Test def networkInterface(): Unit = {
     assumeFalse(
-      "NetworkInterface not implemented in Windows or Cosmopolitan",
-      Platform.isWindows || Platform.isCosmopolitan
+      "NetworkInterface not implemented in Windows",
+      Platform.isWindows
     )
     val loopbackIf =
       NetworkInterface.getByInetAddress(InetAddress.getLoopbackAddress())
@@ -111,8 +111,8 @@ class MulticastSocketTest {
 
   @Test def joinUsesConfiguredInterface(): Unit = {
     assumeFalse(
-      "NetworkInterface not implemented in Windows or Cosmopolitan",
-      Platform.isWindows || Platform.isCosmopolitan
+      "NetworkInterface not implemented in Windows",
+      Platform.isWindows
     )
     assumeCanJoinIPv4Group()
     val candidates = NetworkInterface

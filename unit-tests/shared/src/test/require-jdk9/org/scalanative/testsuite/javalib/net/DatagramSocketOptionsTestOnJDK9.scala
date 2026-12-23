@@ -21,8 +21,8 @@ class DatagramSocketOptionsTestOnJDK9 {
 
   private def multicastInterface(): NetworkInterface = {
     assumeFalse(
-      "NetworkInterface not implemented in Windows or Cosmopolitan",
-      Platform.isWindows || Platform.isCosmopolitan
+      "NetworkInterface not implemented in Windows",
+      Platform.isWindows
     )
     val candidates = NetworkInterface
       .getNetworkInterfaces()

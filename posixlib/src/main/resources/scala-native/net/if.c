@@ -11,34 +11,99 @@
 #include <stddef.h>
 
 #if defined(__COSMOPOLITAN__)
-// Cosmopolitan has no if_nameindex(3) family: report that no interface can
-// be named or listed
+// Cosmopolitan has no if_nameindex(3) family. Built on getifaddrs(3), which
+// lists only interfaces with an address, and on ioctls it numbers 0 on the
+// OSes without them: there, e.g. on macOS, the indices are not known.
 #include <errno.h>
+#include <ifaddrs.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 struct if_nameindex {
     unsigned int if_index;
     char *if_name;
 };
 
+static int interfaceIoctl(unsigned long request, struct ifreq *ifr) {
+    if (request == 0) {
+        errno = ENXIO;
+        return -1;
+    }
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd == -1)
+        return -1;
+    int status = ioctl(fd, request, ifr);
+    int error = errno;
+    close(fd);
+    // as glibc does
+    errno = (status == -1 && error == ENODEV) ? ENXIO : error;
+    return status;
+}
+
 unsigned int if_nametoindex(const char *ifname) {
-    (void)ifname;
-    errno = ENXIO;
-    return 0;
+    struct ifreq ifr = {0};
+    if (strlen(ifname) >= IF_NAMESIZE) {
+        errno = ENODEV;
+        return 0;
+    }
+    strcpy(ifr.ifr_name, ifname);
+    if (interfaceIoctl(SIOCGIFINDEX, &ifr) != 0)
+        return 0;
+    return (unsigned int)ifr.ifr_ifindex;
 }
 
 char *if_indextoname(unsigned int ifindex, char *ifname) {
-    (void)ifindex;
-    (void)ifname;
-    errno = ENXIO;
-    return NULL;
+    struct ifreq ifr = {0};
+    ifr.ifr_ifindex = (int)ifindex;
+    if (interfaceIoctl(SIOCGIFNAME, &ifr) != 0)
+        return NULL;
+    memcpy(ifname, ifr.ifr_name, IF_NAMESIZE);
+    ifname[IF_NAMESIZE - 1] = '\0';
+    return ifname;
+}
+
+void if_freenameindex(struct if_nameindex *ptr) {
+    if (ptr == NULL)
+        return;
+    for (struct if_nameindex *it = ptr; it->if_name != NULL; it++)
+        free(it->if_name);
+    free(ptr);
 }
 
 struct if_nameindex *if_nameindex(void) {
-    errno = ENOSYS;
-    return NULL;
+    struct ifaddrs *addrs;
+    if (getifaddrs(&addrs) != 0)
+        return NULL;
+    size_t capacity = 1; // the terminator
+    for (struct ifaddrs *it = addrs; it != NULL; it = it->ifa_next)
+        capacity++;
+    struct if_nameindex *res = calloc(capacity, sizeof(*res));
+    size_t count = 0;
+    for (struct ifaddrs *it = addrs; res != NULL && it != NULL;
+         it = it->ifa_next) {
+        size_t i = 0;
+        while (i < count && strcmp(res[i].if_name, it->ifa_name) != 0)
+            i++;
+        if (i < count)
+            continue; // another address of it
+        char *name = strdup(it->ifa_name);
+        if (name == NULL) {
+            if_freenameindex(res);
+            res = NULL;
+            break;
+        }
+        res[count].if_name = name;
+        res[count].if_index = if_nametoindex(name);
+        count++;
+    }
+    freeifaddrs(addrs);
+    if (res == NULL)
+        errno = ENOBUFS;
+    return res;
 }
-
-void if_freenameindex(struct if_nameindex *ptr) { (void)ptr; }
 
 #else // no if_nameindex
 

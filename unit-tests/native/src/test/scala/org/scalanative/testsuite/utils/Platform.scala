@@ -36,21 +36,27 @@ object Platform {
 
   private val osNameProp = System.getProperty("os.name")
 
+  // Cosmopolitan libc (APE binaries), whichever OS runs the binary
+  final val isCosmopolitan = scala.scalanative.meta.LinktimeInfo.isCosmopolitan
+  private def runsCosmopolitanOn(os: String): Boolean =
+    isCosmopolitan && osNameProp == os
+
   final val isFreeBSD = runtime.Platform.isFreeBSD()
   final val isOpenBSD = runtime.Platform.isOpenBSD()
   final val isNetBSD = runtime.Platform.isNetBSD()
-  final val isLinux = runtime.Platform.isLinux()
+  final val isLinux =
+    runtime.Platform.isLinux() || runsCosmopolitanOn("Linux")
   final val isAndroid = scala.scalanative.meta.LinktimeInfo.isAndroid
-  final val isMacOs = runtime.Platform.isMac()
+  final val isMacOs =
+    runtime.Platform.isMac() || runsCosmopolitanOn("Mac OS X")
   // Any of Apple platforms, isMacOs is true only for macOS
-  final val isApple = runtime.Platform.isApple()
+  final val isApple =
+    runtime.Platform.isApple() || runsCosmopolitanOn("Mac OS X")
   // iOS, tvOS, watchOS, visionOS: sandboxed, with a reduced C library
   final val isAppleEmbedded = isApple && !isMacOs
   final val isAppleSimulator =
     scala.scalanative.meta.LinktimeInfo.isAppleSimulator
   final val isWindows = runtime.Platform.isWindows()
-  // Cosmopolitan libc (APE binaries), whichever OS runs the binary
-  final val isCosmopolitan = scala.scalanative.meta.LinktimeInfo.isCosmopolitan
 
   /** True when the current process can create symbolic links. */
   lazy val canCreateSymbolicLinks: Boolean =

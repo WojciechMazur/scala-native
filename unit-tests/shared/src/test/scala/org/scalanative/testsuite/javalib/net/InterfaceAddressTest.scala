@@ -63,10 +63,6 @@ class InterfaceAddressTest {
    */
   @Test def testEquals(): Unit = {
     assumeFalse("Not implemented in Windows", Platform.isWindows)
-    assumeFalse(
-      "Cosmopolitan libc has no if_nameindex(3)",
-      Platform.isCosmopolitan
-    )
 
     val netIf = NetworkInterface.getByIndex(loopbackIfIndex)
     assertNotNull(netIf)
@@ -85,10 +81,6 @@ class InterfaceAddressTest {
 
   @Test def testGetAddress(): Unit = {
     assumeFalse("Not implemented in Windows", Platform.isWindows)
-    assumeFalse(
-      "Cosmopolitan libc has no if_nameindex(3)",
-      Platform.isCosmopolitan
-    )
 
     val netIf = NetworkInterface.getByIndex(loopbackIfIndex)
     assertNotNull(netIf)
@@ -128,10 +120,6 @@ class InterfaceAddressTest {
 
   @Test def testGetNetworkPrefixLength(): Unit = {
     assumeFalse("Not implemented in Windows", Platform.isWindows)
-    assumeFalse(
-      "Cosmopolitan libc has no if_nameindex(3)",
-      Platform.isCosmopolitan
-    )
 
     val netIf = NetworkInterface.getByIndex(loopbackIfIndex)
     assertNotNull(netIf)
@@ -161,10 +149,6 @@ class InterfaceAddressTest {
 
   @Test def testLoopbackToString(): Unit = {
     assumeFalse("Not implemented in Windows", Platform.isWindows)
-    assumeFalse(
-      "Cosmopolitan libc has no if_nameindex(3)",
-      Platform.isCosmopolitan
-    )
 
     /* The toString should have the form:
      *     InetAddress / prefix length [ broadcast address ]

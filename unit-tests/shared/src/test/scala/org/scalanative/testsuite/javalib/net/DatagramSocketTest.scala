@@ -503,11 +503,7 @@ class DatagramSocketTest {
     )
 
     // NetworkInterface.getNetworkInterfaces is not implemented in Windows
-    // or Cosmopolitan
-    assumeFalse(
-      "Not implemented in Windows or Cosmopolitan",
-      Platform.isWindows || Platform.isCosmopolitan
-    )
+    assumeFalse("Not implemented in Windows", Platform.isWindows)
     assumeNotRoot()
 
     // we need to find a network interface with broadcast support for this test

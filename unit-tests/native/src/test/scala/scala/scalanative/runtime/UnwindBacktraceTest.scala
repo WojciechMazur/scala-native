@@ -7,9 +7,7 @@ import org.junit.Assume._
 import org.junit.Test
 
 import scala.scalanative.junit.utils.AssumesHelper
-import scala.scalanative.meta.LinktimeInfo.{
-  isApple, isWindows, target
-}
+import scala.scalanative.meta.LinktimeInfo.{isApple, isWindows, target}
 import scala.scalanative.unsafe._
 
 @extern

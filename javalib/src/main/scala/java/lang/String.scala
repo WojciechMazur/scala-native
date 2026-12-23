@@ -2251,7 +2251,8 @@ object _String {
   @resolvedAtLinktime
   private def cheapUnaligned: scala.Boolean =
     LinktimeInfo.target.arch == "x86_64" ||
-      LinktimeInfo.target.arch == "aarch64"
+      LinktimeInfo.target.arch == "aarch64" ||
+      LinktimeInfo.isCosmopolitan // either of the two
 
   @alwaysinline private def shortEquals(a: RawPtr, b: RawPtr, n: Int) = {
     import Intrinsics._

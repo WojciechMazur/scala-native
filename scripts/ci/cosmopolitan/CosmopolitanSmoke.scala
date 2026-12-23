@@ -103,6 +103,44 @@ object CosmopolitanSmoke {
       s"counter = ${counter.get}"
     )
 
+    @noinline def thrower(n: Int): Int =
+      if (n == 0) throw new IllegalStateException("thrown") else thrower(n - 1)
+    var caught, finallyRuns = 0
+    for (_ <- 1 to 100)
+      try thrower(10)
+      catch { case _: IllegalStateException => caught += 1 }
+      finally finallyRuns += 1
+    check("exceptions", caught == 100 && finallyRuns == 100, caught)
+
+    // Virtual threads parked in between resume on any carrier: thread-local
+    // state of the C library and the runtime has to be the carrier's
+    val moved = new AtomicLong
+    val finished = new AtomicLong
+    def carrier(): String = Thread.currentThread().toString.split('@').last
+    val virtuals = (1 to 200).map { n =>
+      Thread
+        .ofVirtual()
+        .start(() => {
+          var last = carrier()
+          (1 to 20).foreach { i =>
+            if (i % 5 == 0) Thread.sleep(1) else Thread.`yield`()
+            try thrower(n % 5)
+            catch { case _: IllegalStateException => () }
+            val now = carrier()
+            if (now != last) moved.incrementAndGet()
+            last = now
+          }
+          finished.incrementAndGet()
+        })
+    }
+    virtuals.foreach(_.join())
+    check(
+      "virtual threads",
+      finished.get == 200 &&
+        (moved.get > 0 || Runtime.getRuntime().availableProcessors() == 1),
+      s"finished = ${finished.get}, carrier changes = ${moved.get}"
+    )
+
     val tmp = Files.createTempFile("sn-cosmo", ".txt")
     Files.write(tmp, "APE".getBytes("UTF-8"))
     val read = new String(Files.readAllBytes(tmp), "UTF-8")

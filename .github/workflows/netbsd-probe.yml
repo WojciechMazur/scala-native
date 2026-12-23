@@ -20,18 +20,8 @@ jobs:
           usesh: true
           mem: 12288
           disable-cache: true
-          prepare: |
-            export PATH="/usr/pkg/bin:/usr/pkg/sbin:$PATH"
-            for mirror in https://cdn.NetBSD.org http://ftp.fr.NetBSD.org; do
-              export PKG_PATH="$mirror/pub/pkgsrc/packages/NetBSD/x86_64/10.0_2026Q3/All"
-              /usr/sbin/pkg_add openjdk21 && break
-            done
           run: |
             set -eu
             uname -a
             cc -O1 -DSCALANATIVE_COMPILE_ALWAYS -o probe probe.c -lpthread
             ./probe
-            export PATH="/usr/pkg/java/openjdk21/bin:$PATH"
-            java -version
-            javac Probe.java
-            java Probe

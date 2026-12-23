@@ -37,7 +37,7 @@ static double reap(pid_t pid, double timeout) {
     }
     return -1;
 }
-static void signals(int sig) {
+__attribute__((unused)) static void signals(int sig) {
     int delays[] = {0, 50, 200, 1000, 5000, 50000};
     for (int d = 0; d < 6; d++) {
         int n = 150, lost = 0, invalid = 0, killfail = 0;
@@ -79,7 +79,7 @@ static void *spawner(void *arg) {
     }
     return arg;
 }
-static void listing(void) {
+__attribute__((unused)) static void listing(void) {
     pthread_t t;
     int lists = 0, repeated = 0, wrong_raw = 0, wrong_fixed = 0, unknown = 0;
     pthread_create(&t, NULL, spawner, NULL);
@@ -120,9 +120,54 @@ static void listing(void) {
            "javalib list: %d wrong, %d unknown\n",
            lists, repeated, wrong_raw, wrong_fixed, unknown);
 }
+/* The fix: await before each kill, for a child and a grandchild */
+static void fixed(int sig) {
+    int n = 1000, lost = 0;
+    double worst = 0, total = 0;
+    for (int i = 0; i < n; i++) {
+        pid_t pid = spawn_sleep();
+        double t0 = now();
+        scalanative_process_await_exec(pid);
+        double d = now() - t0;
+        total += d;
+        if (d > worst)
+            worst = d;
+        kill(pid, sig);
+        if (reap(pid, 0.5) < 0) {
+            lost++;
+            kill(pid, SIGKILL);
+            reap(pid, 0.5);
+        }
+    }
+    printf("fixed child, signal %d: %d of %d survived, wait avg %.1f ms, "
+           "max %.1f ms\n",
+           sig, lost, n, total / n * 1000, worst * 1000);
+    lost = 0;
+    int lost_unfixed = 0;
+    n = 300;
+    for (int i = 0; i < 2 * n; i++) {
+        FILE *f = popen("sleep 60 >/dev/null & echo $!; wait", "r");
+        int pid = 0;
+        if (fscanf(f, "%d", &pid) != 1)
+            exit(2);
+        if (i % 2)
+            scalanative_process_await_exec(pid);
+        kill(pid, sig);
+        double t0 = now();
+        while (kill(pid, 0) == 0 && now() - t0 < 0.5)
+            usleep(200);
+        if (kill(pid, 0) == 0) {
+            if (i % 2) lost++; else lost_unfixed++;
+            kill(pid, SIGKILL);
+        }
+        pclose(f);
+    }
+    printf("grandchild, signal %d: survived %d of %d unfixed, %d of %d fixed\n",
+           sig, lost_unfixed, n, lost, n);
+    fflush(stdout);
+}
 int main(void) {
-    listing();
-    signals(SIGKILL);
-    signals(SIGTERM);
+    fixed(SIGKILL);
+    fixed(SIGTERM);
     return 0;
 }

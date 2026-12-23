@@ -276,7 +276,7 @@ class Runtime private () {
       Math.min(byAffinity, byJobRate)
     } else {
       val nLogicalCPUs =
-        if (LinktimeInfo.isLinux)
+        if (LinktimeInfo.isLinux || LinktimeInfo.isCosmopolitan)
           RuntimeLinuxOsSpecific.sched_cpuset_cardinality()
         else -1
 

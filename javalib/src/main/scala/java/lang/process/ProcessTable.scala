@@ -51,7 +51,11 @@ private[process] object ProcessTable {
   val instance: ProcessTable =
     if (LinktimeInfo.isWindows) WindowsProcessTable
     else if (LinktimeInfo.isLinux) LinuxProcessTable
-    else SysctlProcessTable
+    else if (LinktimeInfo.isCosmopolitan) {
+      // The OS is known at runtime, only Linux has this file
+      if (new java.io.File("/proc/self/stat").exists()) LinuxProcessTable
+      else SysctlProcessTable
+    } else SysctlProcessTable
 
   /** Whether a start time read now may belong to a process started at
    *  `expected`.

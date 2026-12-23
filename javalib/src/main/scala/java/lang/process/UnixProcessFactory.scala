@@ -28,7 +28,8 @@ private[process] object UnixProcessFactory {
   @resolvedAtLinktime
   private def hasPipe2: Boolean =
     LinktimeInfo.isLinux || LinktimeInfo.isFreeBSD ||
-      LinktimeInfo.isOpenBSD || LinktimeInfo.isNetBSD
+      LinktimeInfo.isOpenBSD || LinktimeInfo.isNetBSD ||
+      LinktimeInfo.isCosmopolitan
 
   // Without pipe2 a concurrent start can inherit the pipes. A watcher using
   // waitpid(-1) can reap the child before it is registered.

@@ -100,7 +100,9 @@ private[unix] object UnixFileStore {
   }
 
   private def mountEntries(): List[MountEntry] =
-    if (LinktimeInfo.isLinux) linuxMountEntries() else Nil
+    if (LinktimeInfo.isLinux || LinktimeInfo.isCosmopolitan)
+      linuxMountEntries() // none if not running on Linux
+    else Nil
 
   private def linuxMountEntries(): List[MountEntry] =
     try {

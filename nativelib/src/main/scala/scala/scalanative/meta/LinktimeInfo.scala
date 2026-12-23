@@ -112,7 +112,7 @@ object LinktimeInfo {
     ) || (
       isWindows &&
       (target.arch == "x86_64" || target.arch == "aarch64")
-    )
+    ) || isCosmopolitan // x86_64 and aarch64
   }
 
   @resolvedAtLinktime()

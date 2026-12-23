@@ -692,7 +692,9 @@ static void prepareControlState(void **sp) {
 #define FRAME_FP 0
 // x18 is reserved by the platform on Apple and Android (shadow call stack);
 // elsewhere it is an ordinary register that the switch does not preserve.
-#if defined(__APPLE__) || defined(__ANDROID__)
+// Cosmopolitan reserves it too, as its binaries also run on Apple, and keeps
+// the thread pointer in x28: compiled with -ffixed-x28, the switch leaves it.
+#if defined(__APPLE__) || defined(__ANDROID__) || defined(__COSMOPOLITAN__)
 #define PLATFORM_REGISTER
 #else
 #define PLATFORM_REGISTER "x18",

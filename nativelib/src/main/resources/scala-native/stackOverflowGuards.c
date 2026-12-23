@@ -210,11 +210,25 @@ static bool inStackGuard(ThreadInfo *info, void *addr) {
             isInRange(addr, info->stackGuardLow, info->stackGuardPage));
 }
 
+#if defined(__COSMOPOLITAN__)
+#include <libc/dce.h>
+int sys_mprotect(void *addr, uint64_t size, int prot);
+#endif
+static int setGuardProtection(int prot) {
+#if defined(__COSMOPOLITAN__)
+    // Its mprotect holds a lock that is not reentrant, and would keep it when
+    // closing the guard faults in mprotect itself.
+    if (!IsWindows())
+        return sys_mprotect(stackGuardStart(), stackGuardLength(), prot);
+#endif
+    return mprotect(stackGuardStart(), stackGuardLength(), prot);
+}
+
 static void protectStackGuardPage() {
     // Cleared first: next to the guard the frames of this call are inside it.
     // They fault as soon as it is closed, and the handler opens it again.
     scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo, false);
-    if (mprotect(stackGuardStart(), stackGuardLength(), PROT_NONE) == -1) {
+    if (setGuardProtection(PROT_NONE) == -1) {
         perror(SN_FATAL_ERROR_MSG("StackOverflowHandler guard "
                                   "protection failed"));
         // _exit rather than exit: reachable from the signal handler.
@@ -224,8 +238,7 @@ static void protectStackGuardPage() {
 static void unprotectStackGuardPage() {
     if (currentThreadInfo.stackGuardPage == NULL)
         return;
-    if (mprotect(stackGuardStart(), stackGuardLength(),
-                 PROT_READ | PROT_WRITE) == -1) {
+    if (setGuardProtection(PROT_READ | PROT_WRITE) == -1) {
         perror(SN_FATAL_ERROR_MSG("StackOverflowHandler guard "
                                   "unprotection failed"));
         // _exit rather than exit: reachable from the signal handler.

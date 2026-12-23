@@ -24,7 +24,13 @@ object Discover {
       .getOrElse(build.Mode.default)
 
   def optimize(): Boolean =
-    getenv("SCALANATIVE_OPTIMIZE").forall(_.toBoolean)
+    getenv("SCALANATIVE_OPTIMIZE").forall(BooleanOption.parse)
+
+  /** Whether to write textual LLVM IR instead of bitcode, from the
+   *  SCALANATIVE_EMIT_TEXTUAL_IR env var, false by default.
+   */
+  def emitTextualIR(): Boolean =
+    getenv("SCALANATIVE_EMIT_TEXTUAL_IR").exists(BooleanOption.parse)
 
   /** LTO variant used for release mode from SCALANATIVE_LTO env var or default.
    */
@@ -148,15 +154,30 @@ object Discover {
       targetTriple: String
   )
   private def clangInfo(implicit config: NativeConfig): ClangInfo =
-    cache("clang-info")(config => clangInfo(config.clang))
+    cache("clang-info") { config =>
+      clangInfo(config.clang, config.targetOptions)
+    }
 
-  private def clangInfo(clang: Path): ClangInfo = {
-    val versionCommand = Seq(clang.abs, "--version")
-    val cmdString = versionCommand.mkString(" ")
+  /* The target options make clang report, in its normalized form, the triple
+   * they select instead of its default one.
+   */
+  private def clangInfo(
+      clang: Path,
+      targetOptions: Seq[String] = Nil
+  ): ClangInfo = {
+    val versionCommand = (clang.abs +: targetOptions) :+ "--version"
     val processLines = Process(versionCommand)
       .lineStream_!(silentLogger())
       .toList
+    cosmopolitanInfo(clang, processLines)
+      .getOrElse(parseClangInfo(versionCommand, processLines))
+  }
 
+  private def parseClangInfo(
+      versionCommand: Seq[String],
+      processLines: List[String]
+  ): ClangInfo = {
+    val cmdString = versionCommand.mkString(" ")
     val (versionString, targetString) = processLines match {
       case version :: target :: _ => (version, target)
       case _                      =>
@@ -188,6 +209,39 @@ object Discover {
         )
     }
   }
+
+  /** Recognizes the Cosmopolitan toolchain wrapper (`cosmocc`, `cosmoc++`). Its
+   *  `--version` prints a GCC banner, while LLVM IR is compiled with the
+   *  bundled clang (`-mclang`), whose version is reported instead. The wrapper
+   *  always builds fat x86_64 + aarch64 binaries, so the triple names no arch.
+   */
+  private def cosmopolitanInfo(
+      wrapper: Path,
+      versionOutput: List[String]
+  ): Option[ClangInfo] =
+    if (!versionOutput.exists(_.contains("Cosmopolitan"))) None
+    else {
+      val bundledClang =
+        wrapper.toAbsolutePath.getParent.resolve("../libexec/clang").normalize
+      val bundled =
+        if (!Files.exists(bundledClang)) None
+        else
+          scala.util
+            .Try(clangInfo(bundledClang))
+            .toOption
+            .map(i => (i.majorVersion, i.fullVersion))
+      val (major, full) = bundled.getOrElse((19, "19"))
+      Some(
+        ClangInfo(
+          majorVersion = major,
+          fullVersion = full,
+          targetTriple = CosmopolitanTriple
+        )
+      )
+    }
+
+  /** Target triple used for fat Cosmopolitan (APE) binaries. */
+  private[scalanative] final val CosmopolitanTriple = "unknown-unknown-cosmo"
 
   /** Tests whether the clang compiler is greater or equal to the minumum
    *  version required.
@@ -230,10 +284,10 @@ object Discover {
   }
 
   /** Minimum version of clang */
-  private[scalanative] final val MinimumSupportedClangVersion = 6
+  private[scalanative] final val MinimumSupportedClangVersion = 15
 
   /** Minimum clang version that does not emit a deprecation warning. */
-  private[scalanative] final val WarnOnClangOlderThan = 16
+  private[scalanative] final val WarnOnClangOlderThan = 17
 
   private var lastCheckedClangPath: Option[Path] = None
   private val warnedAboutDeprecatedClangVersion = new AtomicBoolean(false)
@@ -335,23 +389,6 @@ object Discover {
 
   private[scalanative] object features {
     import FeatureSupport._
-
-    def opaquePointers(implicit config: NativeConfig): FeatureSupport =
-      cache("opaque-pointers") { _ =>
-        try {
-          val version = clangInfo.majorVersion
-          // if version == 13 EnabledWithFlag("--force-opaque-pointers"): works on Unix and probably on Homebrew Clang; on Apple Clang missing or exists with different name
-          // if version == 14 EnabledWithFlag("--opaque-pointers"): might require additional flag `--plugin-opt=opaque-pointers` to ld.lld linker on Unix, this opt is missing on ld64.lld in MacOS
-          if (version < 15) Unavailable
-          else Enabled
-        } catch {
-          case ex: Exception =>
-            System.err.println(
-              "Failed to detect version of clang, assuming opaque-pointers are not supported"
-            )
-            Unavailable
-        }
-      }
 
     /** Compact unwind info for functions with a personality other than C++'s or
      *  Objective-C's, which LLVM otherwise gives DWARF unwind info on Apple

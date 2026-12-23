@@ -43,6 +43,7 @@ object Build {
     compilerPlugins ++ sbtPlugins ++ runtimeMultiScalaProjects ++ List(
       nir, util, tools,
       nirJVM, utilJVM, toolsJVM,
+      cliJVM,
       testRunner
     )
   lazy val testMultiScalaProjects = List(
@@ -184,7 +185,7 @@ object Build {
       },
       scalacOptions --= ignoredScalaDeprecations(scalaVersion.value),
       libraryDependencies ++= Deps.JUnitJvm,
-      Test / fork := true
+      forkedJUnitSettings
     )
     .mapBinaryVersions {
       // Scaladoc for Scala 2.12 does not handle literal constants correctly
@@ -222,7 +223,14 @@ object Build {
   lazy val junitPlugin = MultiScalaProject("junitPlugin", base = "junit-plugin")
     .settings(
       compilerPluginSettings,
-      scalacOptions --= ignoredScalaDeprecations(scalaVersion.value)
+      scalacOptions --= ignoredScalaDeprecations(scalaVersion.value),
+      libraryDependencies ++= Deps.JUnitJvm,
+      Test / unmanagedSourceDirectories ++=
+        compilerVersionSpecificSourceDirs((Test / sourceDirectory).value, scalaVersion.value, sLog.value),
+      forkedJUnitSettings,
+      Test / javaOptions += Def.uncached {
+        "-Dscalanative.scalalibrary.cp=" + scalaInstance.value.libraryJars.mkString(pathSeparator)
+      }
     )
 
   // NIR compiler
@@ -300,7 +308,7 @@ object Build {
     MultiScalaProject("tools", platform = MultiScalaProject.JVM)
       .settings(
         libraryDependencies ++= Deps.JUnitJvm,
-        Test / fork := true
+        forkedJUnitSettings
       )
       .withCommonTools
       .withBuildInfo(Test)
@@ -330,6 +338,30 @@ object Build {
         }
       )
       .dependsOn(nirJVM, utilJVM)
+
+  // Command line interface of the linker, used by scala-cli
+  lazy val cliJVM =
+    MultiScalaProject("cli", platform = MultiScalaProject.JVM)
+      .settings(
+        toolSettings,
+        disableMimaSettings,
+        name := "scala-native-cli",
+        Compile / run / mainClass := Some("scala.scalanative.cli.ScalaNativeLd"),
+        libraryDependencies ++= Deps.JUnitJvm,
+        forkedJUnitSettings,
+        Test / parallelExecution := false,
+        // Released command line interface, see InterfaceCompatibilityTest
+        Test / unmanagedResourceDirectories += (ThisBuild / baseDirectory).value / "cli" / "interface",
+        // Used to run the entry points in a separate process
+        Test / javaOptions += Def.uncached {
+          val classpath = (Runtime / fullClasspath).value
+            .map(attr => fileConverter.value.toPath(attr.data).toAbsolutePath.toString)
+            .mkString(pathSeparator)
+          s"-Dscalanative.cli.classpath=$classpath"
+        }
+      )
+      .withBuildInfo(Compile, Some("scala.scalanative.cli"))
+      .dependsOn(toolsJVM % "compile->compile;test->test")
 
   private def toolsBuildInfoSettings(
       nscPlugin: LocalProject,
@@ -432,6 +464,9 @@ object Build {
       sbtTestDirectory := (ThisBuild / baseDirectory).value / "scripted-tests",
       scriptedLaunchOpts += "-Dexternal.threads.results.dir=" +
         ((ThisBuild / baseDirectory).value / "target" / "external-thread-results").getAbsolutePath,
+      // Loaded into LLDB by platform-specific/lldb-formatter
+      scriptedLaunchOpts += "-Dscalanative.lldb.formatter=" +
+        ((ThisBuild / baseDirectory).value / "ScalaNativeLLDBFormatter.py").getAbsolutePath,
       // Refresh fixture sources even when sbt's task cache is warm.
       scriptedDependencies := Def.uncached {
         import sbt.io.{IO, CopyOptions}
@@ -463,6 +498,11 @@ object Build {
           )
         }
         copy(externalThreads / "external-thread-host.h", runtimeSources / "main/native/external-thread-host.h")
+        // Hosts include the public header as shipped
+        copy(
+          (nativelib.v2_12 / Compile / resourceDirectory).value / "scala-native/exceptions.h",
+          runtimeSources / "main/native/exceptions.h"
+        )
 
         Seq("runtime", "shared-library").foreach { name =>
           val fixture = externalThreads / s"external-threads-$name"
@@ -873,7 +913,7 @@ object Build {
         sharedTestSource(withDenylist = false),
         javaVersionSharedTestSources,
         VarHandleTestSources.settings,
-        Test / fork := true,
+        forkedJUnitSettings,
         Test / parallelExecution := false,
         libraryDependencies ++= Deps.JUnitJvm
       )
@@ -894,7 +934,8 @@ object Build {
           _.withLinkStubs(true)
         },
         testsExtCommonSettings,
-        sharedTestSource(withDenylist = false)
+        sharedTestSource(withDenylist = false),
+        javaVersionTestSourceDirectories
       )
       .withNativeCompilerPlugin
       .withJUnitPlugin
@@ -1399,7 +1440,15 @@ object Build {
         .settings(
           toolSettings,
           // Running tests in parallel results in `FileSystemAlreadyExistsException`
-          Test / parallelExecution := false
+          Test / parallelExecution := false,
+          // Added to the debug symbols of the programs built, see `build.LLVM.embedLLDBScript`
+          Compile / resourceGenerators += Def.task {
+            val script = (ThisBuild / baseDirectory).value / "ScalaNativeLLDBFormatter.py"
+            val resource =
+              (Compile / resourceManaged).value / "scala-native" / "lldb" / script.getName
+            IO.copyFile(script, resource)
+            Seq(resource)
+          }.taskValue
         )
 
   }

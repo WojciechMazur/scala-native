@@ -9,6 +9,8 @@
 
 int scalanative_f_dupfd() { return F_DUPFD; }
 
+int scalanative_f_dupfd_cloexec() { return F_DUPFD_CLOEXEC; }
+
 int scalanative_f_getfd() { return F_GETFD; }
 
 int scalanative_f_setfd() { return F_SETFD; }
@@ -51,7 +53,8 @@ int scalanative_o_nonblock() { return O_NONBLOCK; }
 
 int scalanative_o_sync() { return O_SYNC; }
 
-#ifdef O_DSYNC
+// Cosmopolitan: O_DSYNC is a runtime constant without a self-#define
+#if defined(O_DSYNC) || defined(__COSMOPOLITAN__)
 int scalanative_o_dsync() { return O_DSYNC; }
 #endif
 

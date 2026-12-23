@@ -72,6 +72,10 @@ void MutatorThread_admit(MutatorThread *self) {
     if (atomic_load_explicit(&self->state, memory_order_acquire) ==
         GC_MutatorThreadState_Managed)
         return;
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+    if (MutatorThread_admitWithoutLock(self))
+        return;
+#endif
     /* GC releases this lock while waiting for sweepers.
      * Stay unmanaged until GC resumes the threads. */
     MutatorThreads_lockWrite();
@@ -130,6 +134,7 @@ void MutatorThreads_remove(MutatorThread *node) {
         current = current->next;
     }
     if (current != NULL) {
+        MutatorThread_retireAllocatedBytes(node);
         if (previous != NULL)
             previous->next = current->next;
         else

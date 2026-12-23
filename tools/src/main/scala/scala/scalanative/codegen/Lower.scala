@@ -2,7 +2,6 @@
 package scala.scalanative
 package codegen
 
-import scala.annotation.tailrec
 import scala.collection.mutable
 
 import scalanative.interflow.Interflow.LLVMIntrinsics
@@ -18,6 +17,21 @@ private[scalanative] object Lower {
       defns: Seq[nir.Defn]
   )(implicit meta: Metadata, logger: build.Logger): Seq[nir.Defn] =
     (new Impl).onDefns(defns)
+
+  /** Lowers everything but the method bodies, see [[definitions]]. */
+  def declarations(
+      defns: Seq[nir.Defn]
+  )(implicit meta: Metadata, logger: build.Logger): Seq[nir.Defn] =
+    (new Impl).onDefns(defns, lowerDefinitions = false)
+
+  /** Lowers method bodies one by one. Not thread-safe. */
+  def definitions()(implicit
+      meta: Metadata,
+      logger: build.Logger
+  ): nir.Defn.Define => nir.Defn.Define = {
+    val impl = new Impl
+    defn => impl.onDefn(defn).asInstanceOf[nir.Defn.Define]
+  }
 
   private final class Impl(implicit meta: Metadata, logger: build.Logger) extends nir.Transform {
     import meta._
@@ -43,7 +57,10 @@ private[scalanative] object Lower {
     private val stringFieldNames = {
       val node = ClassRef.unapply(nir.Rt.StringName).get
       val names = layout(node).entries.map(_.name)
-      assert(names.length == 4, "java.lang.String is expected to have 4 fields")
+      assert(
+        names.length == nir.Rt.jlStringFields.length,
+        "unexpected fields of java.lang.String"
+      )
       names
     }
 
@@ -53,7 +70,53 @@ private[scalanative] object Lower {
     private val staticStackallocs = new util.ScopedVar[StaticStackallocs]
     private implicit val currentDefn: util.ScopedVar[nir.Defn.Define] = new util.ScopedVar()
     private implicit val intrinsicMethods: util.ScopedVar[mutable.Map[nir.Local, IntrinsicCall]] = new util.ScopedVar()
+    private val generateLocalVariables =
+      meta.config.sourceLevelDebuggingConfig.generateLocalVariables
+
+    /* A copy has the type of the value it copies, which lowering can make less
+     * precise than the type the value had in the sources: a string constant
+     * becomes a raw pointer, a checked cast a copy of its operand. A local
+     * variable keeps the source type for the debugger with a cast, which
+     * unlike a copy is an instruction of its own.
+     */
+    private def copyOrNamedValue(n: nir.Local, ty: nir.Type, lowered: nir.Val): nir.Op =
+      ty match {
+        case ty: nir.Type.RefKind
+            if generateLocalVariables &&
+              ty != lowered.ty && ty != nir.Type.Unit &&
+              ty != nir.Type.Null && ty != nir.Type.Nothing &&
+              isNamedValue(n) =>
+          nir.Op.Conv(nir.Conv.Bitcast, ty, lowered)
+        case _ => nir.Op.Copy(lowered)
+      }
+
+    // Not the constant a `var` is initialized with: the variable is its slot
+    private def isNamedValue(n: nir.Local): Boolean =
+      currentDefn.get.debugInfo.localNames.get(n).exists(!mutableVariableNames.get.contains(_))
+    private val mutableVariableNames = new util.ScopedVar[Set[nir.LocalName]]
+
+    /* An unused value that the sources name is still a variable to show in
+     * the debugger. Naming a constant costs nothing: a copy is not an
+     * instruction and LLVM folds the cast of one. Anything else is only kept
+     * where nothing else is optimized either.
+     */
+    private val keepUnusedLocalVariables = meta.buildConfig.isDebuggerBuild
+    private def isLocalVariable(inst: nir.Inst.Let): Boolean = {
+      def namesConstant = inst.op match {
+        case nir.Op.Copy(_: nir.Val.Local)                      => false
+        case _: nir.Op.Copy                                     => true
+        case nir.Op.Conv(nir.Conv.Bitcast, _, _: nir.Val.Local) => false
+        case nir.Op.Conv(nir.Conv.Bitcast, _, _)                => true
+        case _                                                  => false
+      }
+      generateLocalVariables &&
+        (keepUnusedLocalVariables || namesConstant) &&
+        currentDefn.get.debugInfo.localNames.contains(inst.id)
+    }
+
     private val blockInfo = mutable.Map.empty[Block, BlockInfo]
+    // The values checked in any block of the method so far
+    private val nullGuardedInMethod = mutable.HashSet.empty[nir.Val]
     private var currentBlock: Block = _
     private def getCurrentBlockInfo: BlockInfo = {
       assert(currentBlock != null)
@@ -69,15 +132,38 @@ private[scalanative] object Lower {
       def checkedIn(block: Block) = blockInfo.get(block).exists(_.nullGuardedVals.contains(v))
       def uncheckedOnEntry(block: Block) =
         block.isEntry || block.inEdges.isEmpty || block.inEdges.exists(_.next.isInstanceOf[nir.Next.Unwind])
-      // Walks back through the blocks that do not check `v`, looking for one entered unchecked
-      @tailrec def guarded(todo: List[Block], visited: Set[nir.Local]): Boolean = todo match {
-        case Nil                                   => true
-        case block :: _ if uncheckedOnEntry(block) => false
-        case block :: rest                         =>
-          val preds = block.pred.filterNot(pred => visited(pred.id) || checkedIn(pred)).toList
-          guarded(preds ::: rest, visited ++ preds.map(_.id))
+      // Walks back through the blocks that do not check `v`, looking for one entered unchecked.
+      // This runs for nearly every pointer-dereferencing instruction of the program, so the
+      // visited set is only allocated, small, once the walk goes past `currentBlock`: most
+      // walks end there, with every predecessor checking `v`. Until then only `currentBlock`
+      // has been visited.
+      def guarded(): Boolean = {
+        var visited = nir.LocalMap.unallocated[Unit]
+        var todo: List[Block] = currentBlock :: Nil
+        while (todo.nonEmpty) {
+          val block = todo.head
+          todo = todo.tail
+          if (uncheckedOnEntry(block)) return false
+          val edges = block.inEdges.iterator
+          while (edges.hasNext) {
+            val pred = edges.next().from
+            val seen =
+              if (!visited.isAllocated) pred eq currentBlock
+              else visited.contains(pred.id)
+            if (!seen && !checkedIn(pred)) {
+              if (!visited.isAllocated) {
+                visited = nir.LocalMap.withInitialSize[Unit](8)
+                visited(currentBlock.id) = ()
+              }
+              visited(pred.id) = ()
+              todo = pred :: todo
+            }
+          }
+        }
+        true
       }
-      checkedIn(currentBlock) || guarded(List(currentBlock), Set(currentBlock.id))
+      // A value that no block has checked yet is unchecked on some path
+      checkedIn(currentBlock) || (nullGuardedInMethod.contains(v) && guarded())
     }
 
     private def currentDefnRetType = {
@@ -104,7 +190,13 @@ private[scalanative] object Lower {
         nir.Next.Unwind(exc, nir.Next.Label(handler, Seq(exc)))
       }
 
-    override def onDefns(defns: Seq[nir.Defn]): Seq[nir.Defn] = {
+    override def onDefns(defns: Seq[nir.Defn]): Seq[nir.Defn] =
+      onDefns(defns, lowerDefinitions = true)
+
+    def onDefns(
+        defns: Seq[nir.Defn],
+        lowerDefinitions: Boolean
+    ): Seq[nir.Defn] = {
       val buf = mutable.UnrolledBuffer.empty[nir.Defn]
 
       defns.foreach {
@@ -114,6 +206,8 @@ private[scalanative] object Lower {
           ()
         case nir.Defn.Var(attrs, FieldRef(_: Class, _), _, _) if !attrs.isExtern =>
           ()
+        case defn: nir.Defn.Define if !lowerDefinitions =>
+          buf += defn
         case defn =>
           buf += onDefn(defn)
       }
@@ -128,12 +222,20 @@ private[scalanative] object Lower {
         ScopedVar.scoped(
           fresh := nir.Fresh(defn.insts),
           currentDefn := defn,
+          mutableVariableNames := {
+            if (generateLocalVariables)
+              DebugVariables.mutableVariableNames(defn.insts, defn.debugInfo.localNames)
+            else Set.empty
+          },
           currentDefnGraph := graph,
           staticStackallocs := StaticStackallocs(graph),
           intrinsicMethods := mutable.Map.empty
         ) {
           try super.onDefn(defn)
-          finally blockInfo.clear()
+          finally {
+            blockInfo.clear()
+            nullGuardedInMethod.clear()
+          }
         }
       case _ =>
         super.onDefn(defn)
@@ -258,12 +360,33 @@ private[scalanative] object Lower {
         }
       }
 
+      // Stack slots for lambdas which do not escape this method, see LambdaEscapeAnalysis
+      lambdaStackSlots = nir.LocalMap.unallocated
+      meta.stackAllocatedLambdas.get(defn.name).foreach { stackAllocated =>
+        lambdaStackSlots = nir.LocalMap.empty
+        insts.foreach {
+          case inst @ nir.Inst.Let(n, _: nir.Op.Lambda, _) =>
+            val cls = stackAllocated.getOrNull(n)
+            if (cls != null) {
+              val struct = meta.layout(cls).struct
+              lambdaStackSlots(n) = buf.let(fresh(), nir.Op.Stackalloc(struct, one), nir.Next.None)(inst.pos, nir.ScopeId.TopLevel)
+            }
+          case _ => ()
+        }
+      }
+
       val nir.Inst.Label(firstLabel, _) = insts.head: @unchecked
-      currentBlock = currentDefnGraph.get.find(firstLabel)
-      val labelPositions = insts
-        .collect { case nir.Inst.Label(id, _) => id }
-        .zipWithIndex
-        .toMap
+      currentBlock = currentDefnGraph.get.block(firstLabel)
+      val labelPositions = nir.LocalMap.empty[Int]
+      locally {
+        var position = 0
+        insts.foreach {
+          case nir.Inst.Label(id, _) =>
+            labelPositions(id) = position
+            position += 1
+          case _ => ()
+        }
+      }
       var currentBlockPosition = labelPositions(firstLabel)
 
       genThisValueNullGuardIfUsed(
@@ -327,8 +450,8 @@ private[scalanative] object Lower {
 
         case inst @ nir.Inst.Label(id, params) =>
           currentBlockPosition = labelPositions(id)
-          currentBlock = currentDefnGraph.get.find
-            .get(id)
+          currentBlock = currentDefnGraph.get
+            .blockOption(id)
             .getOrElse {
               // Block is not reachable, it's not a part of control flow graph
               val instIdx = insts.indexOf(inst)
@@ -367,7 +490,7 @@ private[scalanative] object Lower {
       buf ++= handlers
 
       val loweredInsts = buf.toSeq.map(onInst)
-      try eliminateDeadCode(loweredInsts)
+      try eliminateDeadCode(loweredInsts, isLocalVariable)
       catch {
         case scala.util.control.NonFatal(error) =>
           logger.synchronized {
@@ -422,6 +545,50 @@ private[scalanative] object Lower {
         case _ => onVal(value)
       }
 
+    /** Loads the RTTI of the class of a non-null object. */
+    def genLoadRtti(buf: nir.InstructionBuilder, obj: nir.Val)(implicit
+        srcPosition: nir.SourcePosition,
+        scopeId: nir.ScopeId
+    ): nir.Val =
+      if (!meta.usesCompactClassRefs) buf.let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
+      else {
+        val reference = genLoadClassRef(buf, obj)
+        val offset = buf.let(nir.Op.Conv(nir.Conv.Sext, nir.Type.Long, reference), unwind)
+        buf.let(nir.Op.Elem(nir.Type.Byte, ClassReference.Base, Seq(offset)), unwind)
+      }
+
+    /** Loads the class reference of a non-null object, an Int, see ClassReference. Does not read the other half of the header word: other threads can write the
+     *  lock word there.
+     */
+    private def genLoadClassRef(buf: nir.InstructionBuilder, obj: nir.Val)(implicit
+        srcPosition: nir.SourcePosition,
+        scopeId: nir.ScopeId
+    ): nir.Val = {
+      val offset = nir.Val.Long(ClassReference.ReferenceOffset)
+      val reference = buf.let(nir.Op.Elem(nir.Type.Byte, obj, Seq(offset)), unwind)
+      buf.let(nir.Op.Load(nir.Type.Int, reference), unwind)
+    }
+
+    /** Tests if the class of a non-null object is the class with the RTTI `clsRtti`. */
+    def genIsExactClass(buf: nir.InstructionBuilder, obj: nir.Val, clsRtti: nir.Val.Global)(implicit
+        srcPosition: nir.SourcePosition,
+        scopeId: nir.ScopeId
+    ): nir.Val =
+      meta.classBase.offsetOf(clsRtti.name) match {
+        // The class is in the class base: its reference is a constant
+        case Some(known) =>
+          val reference = genLoadClassRef(buf, obj)
+          buf.let(
+            nir.Op.Comp(nir.Comp.Ieq, nir.Type.Int, reference, nir.Val.Int(known.toInt)),
+            unwind
+          )
+        // The reference of other classes is not a constant. It is cheaper to
+        // decode the header once than to compute a reference for each test.
+        case None =>
+          val typeptr = genLoadRtti(buf, obj)
+          buf.let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, typeptr, clsRtti), unwind)
+      }
+
     def genNullPointerSlowPath(
         buf: nir.InstructionBuilder
     )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
@@ -474,7 +641,7 @@ private[scalanative] object Lower {
             val toty = nir.Val.Local(fresh(), nir.Type.Ptr)
 
             buf.label(slowPath, Seq(obj, toty))
-            val fromty = buf.let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
+            val fromty = genLoadRtti(buf, obj)
             buf.call(
               throwClassCastTy,
               throwClassCastVal,
@@ -624,6 +791,8 @@ private[scalanative] object Lower {
           genAlignmentOfOp(buf, n, op)
         case op: nir.Op.Classalloc =>
           genClassallocOp(buf, n, op)
+        case op: nir.Op.Lambda =>
+          genLambdaOp(buf, n, op)
         case op: nir.Op.Conv =>
           genConvOp(buf, n, op)
         case op: nir.Op.Call =>
@@ -665,7 +834,7 @@ private[scalanative] object Lower {
           genStackallocOp(buf, n, op)
         case op: nir.Op.Copy =>
           val v = genVal(buf, op.value)
-          buf.let(n, nir.Op.Copy(v), unwind)
+          buf.let(n, copyOrNamedValue(n, op.value.ty, v), unwind)
         case _ =>
           buf.let(n, op, unwind)
       }
@@ -681,6 +850,7 @@ private[scalanative] object Lower {
 
         case _ if !isNullGuarded(currentBlock, obj) =>
           getCurrentBlockInfo.nullGuardedVals += obj
+          nullGuardedInMethod += obj
           import buf._
           val v = genVal(buf, obj)
 
@@ -694,6 +864,14 @@ private[scalanative] object Lower {
 
         case _ => ()
       }
+
+    // Interflow passes the object of the RTTI intrinsics as a reference, which
+    // may be null, nativelib as a raw pointer
+    private def genGuardRefNotNull(
+        buf: nir.InstructionBuilder,
+        obj: nir.Val
+    )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit =
+      if (obj.ty.isInstanceOf[nir.Type.RefKind]) genGuardNotNull(buf, obj)
 
     def genGuardInBounds(
         buf: nir.InstructionBuilder,
@@ -803,21 +981,10 @@ private[scalanative] object Lower {
         // LLVM is not providing synchronization on booleans
         case nir.Op.Load(nir.Type.Bool, ptr, memoryOrder @ Some(_)) =>
           val valueAsByte = fresh()
-          val asPtr =
-            if (platform.useOpaquePointers) ptr
-            else {
-              val asPtr = fresh()
-              genConvOp(
-                buf,
-                asPtr,
-                nir.Op.Conv(nir.Conv.Bitcast, nir.Type.Ptr, ptr)
-              )
-              nir.Val.Local(asPtr, nir.Type.Ptr)
-            }
           genLoadOp(
             buf,
             valueAsByte,
-            nir.Op.Load(nir.Type.Byte, asPtr, memoryOrder)
+            nir.Op.Load(nir.Type.Byte, ptr, memoryOrder)
           )
           genConvOp(
             buf,
@@ -848,17 +1015,6 @@ private[scalanative] object Lower {
         // LLVM is not providing synchronization on booleans
         case nir.Op.Store(nir.Type.Bool, ptr, value, memoryOrder @ Some(_)) =>
           val valueAsByte = fresh()
-          val asPtr =
-            if (platform.useOpaquePointers) ptr
-            else {
-              val asPtr = fresh()
-              genConvOp(
-                buf,
-                asPtr,
-                nir.Op.Conv(nir.Conv.Bitcast, nir.Type.Ptr, ptr)
-              )
-              nir.Val.Local(asPtr, nir.Type.Ptr)
-            }
           genConvOp(
             buf,
             valueAsByte,
@@ -869,7 +1025,7 @@ private[scalanative] object Lower {
             n,
             nir.Op.Store(
               nir.Type.Byte,
-              asPtr,
+              ptr,
               nir.Val.Local(valueAsByte, nir.Type.Byte),
               memoryOrder
             )
@@ -1180,6 +1336,15 @@ private[scalanative] object Lower {
       )
 
       ptr match {
+        case nir.Val.Global(nir.Global.Member(_, Lower.ObjectRttiName.sig), _) =>
+          genGuardRefNotNull(buf, args.head)
+          buf.let(n, nir.Op.Copy(genLoadRtti(buf, genVal(buf, args.head))), unwind)
+
+        case nir.Val.Global(nir.Global.Member(_, Lower.ObjectHasRttiName.sig), _) =>
+          genGuardRefNotNull(buf, args.head)
+          val Seq(obj, clsRtti: nir.Val.Global) = args.map(genVal(buf, _)): @unchecked
+          buf.let(n, nir.Op.Copy(genIsExactClass(buf, obj, clsRtti)), unwind)
+
         case nir.Val.Global(global: nir.Global.Member, _) =>
           // Notify GC about entering blocking external call
           def maybeSwitchThreadState(body: => Unit): Unit = {
@@ -1238,7 +1403,7 @@ private[scalanative] object Lower {
           s"The virtual table of ${cls.name} does not contain $sig"
         )
 
-        val typeptr = let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
+        val typeptr = genLoadRtti(buf, obj)
         val methptrptr = let(
           nir.Op.Elem(
             rtti(cls).struct,
@@ -1257,7 +1422,7 @@ private[scalanative] object Lower {
             .indexOf(sig)
             .ensuring(_ >= 0, s"Not found ${sig.show} entry in ${trt.name.id} methods")
         )
-        val rttiPtr = let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
+        val rttiPtr = genLoadRtti(buf, obj)
 
         def genLoadMethod(itables: nir.Val, pos: nir.Val): nir.Val = {
           val methodsPtr = let(nir.Op.Elem(ITable.layout, itables, Seq(pos, nir.Val.Int(ITable.MethodsIdx))), unwind)
@@ -1289,7 +1454,7 @@ private[scalanative] object Lower {
       }
 
       def genMethodLookup(scope: ScopeInfo): Unit = {
-        scope.targets(sig).toSeq match {
+        meta.analysis.targets(scope, sig).toSeq match {
           case Seq() =>
             // logger.warn(s"Unable to call ${sig.show} on instance of ${scope.name.id} in ${srcPosition.show}. It would result in NullPointerException at runtime")
             let(n, nir.Op.Copy(nir.Val.Null), unwind)
@@ -1374,7 +1539,7 @@ private[scalanative] object Lower {
 
       def genReflectiveLookup(): nir.Val = {
         // The program's reflective proxy table, see ReflectiveProxyTable
-        val typeptr = load(nir.Type.Ptr, obj, unwind)
+        val typeptr = genLoadRtti(buf, obj)
         val proxy = call(
           dyndispatchSig,
           dyndispatch,
@@ -1439,13 +1604,12 @@ private[scalanative] object Lower {
 
       ty match {
         case ClassRef(cls) if cls.subclasses.isEmpty =>
-          val typeptr = let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
-          let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, typeptr, rtti(cls).const), unwind)
+          genIsExactClass(buf, obj, rtti(cls).const)
 
         case ClassRef(cls) =>
           // In the lineage of an instance of `cls`, `cls` is at index superclassCount(cls)
           val superclassCount = meta.superclassCount(cls)
-          val typeptr = let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
+          val typeptr = genLoadRtti(buf, obj)
           if (superclassCount < CommonMemoryLayouts.LineageSize) {
             val ancestorPtr = let(
               nir.Op.Elem(ClassRtti.layout, typeptr, Seq(zero, nir.Val.Int(ClassRtti.LineageIdx), nir.Val.Int(superclassCount))),
@@ -1488,13 +1652,13 @@ private[scalanative] object Lower {
         case TraitRef(trt) if meta.alwaysAtHomeSlot(trt) =>
           // A class implementing `trt` holds it in the slot where its lookup
           // starts, any other trait there means the class does not implement it
-          val rttiPtr = let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
+          val rttiPtr = genLoadRtti(buf, obj)
           val (_, itables, pos) = genItableStart(buf, rttiPtr, trt)
           val entryTrait = genLoadEntryTrait(buf, itables, pos)
           let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, entryTrait, rtti(trt).const), unwind)
 
         case TraitRef(trt) =>
-          val rttiPtr = let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
+          val rttiPtr = genLoadRtti(buf, obj)
           val foundL, missingL, resultL = fresh()
           genItableProbe(buf, rttiPtr, trt, implemented = false)(found = foundL, missing = missingL)
 
@@ -1542,10 +1706,7 @@ private[scalanative] object Lower {
           )
 
           label(castL)
-          if (platform.useOpaquePointers)
-            let(n, nir.Op.Copy(v), unwind)
-          else
-            let(n, nir.Op.Conv(nir.Conv.Bitcast, ty, v), unwind)
+          let(n, copyOrNamedValue(n, ty, v), unwind)
 
         case nir.Op.As(to, v) =>
           util.unsupported(s"can't cast from ${v.ty} to $to")
@@ -1621,6 +1782,71 @@ private[scalanative] object Lower {
             unwind
           )
       }
+    }
+
+    private var lambdaStackSlots = nir.LocalMap.unallocated[nir.Val.Local]
+
+    def genLambdaOp(
+        buf: nir.InstructionBuilder,
+        n: nir.Local,
+        op: nir.Op.Lambda
+    )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
+      val nir.Op.Lambda(desc, impl, captures) = op
+      val cls = meta.lambdaClass(desc, impl.name)
+      def initFields(obj: nir.Val.Local): Unit = {
+        if (linker.LambdaClasses.usesImplField(cls))
+          genFieldstoreOp(buf, fresh(), nir.Op.Fieldstore(nir.Type.Ptr, obj, desc.implField, impl))
+        val tys = desc.captureTypes.iterator
+        val flds = desc.captureFields.iterator
+        val values = captures.iterator
+        while (values.hasNext)
+          genFieldstoreOp(buf, fresh(), nir.Op.Fieldstore(tys.next(), obj, flds.next(), values.next()))
+      }
+      def heapAlloc(result: nir.Local): Unit = {
+        genClassallocOp(buf, result, nir.Op.Classalloc(cls.name, None))
+        initFields(nir.Val.Local(result, cls.ty))
+        // Publish the implementation pointer, captures follow final fields semantics
+        if (meta.platform.isMultithreadingEnabled &&
+            (linker.LambdaClasses.usesImplField(cls) || config.semanticsConfig.finalFields.isStrict))
+          buf.fence(nir.MemoryOrder.Release)
+      }
+      // Header and fields are reinitialized, the previous lambda in the slot is dead
+      def stackAlloc(slot: nir.Val.Local, result: nir.Local): Unit = {
+        buf.let(nir.Op.Store(meta.headerWordType, slot, meta.staticHeaderWord(cls)), unwind)
+        if (meta.usesLockWords) {
+          val path = Seq(zero, nir.Val.Int(meta.layouts.Object.ObjectHeaderIdx), nir.Val.Int(meta.layouts.ObjectHeader.LockWordIdx))
+          val lockWord = buf.let(nir.Op.Elem(meta.layout(cls).struct, slot, path), unwind)
+          buf.let(nir.Op.Store(nir.Type.Ptr, lockWord, nir.Val.Null), unwind)
+        }
+        genConvOp(buf, result, nir.Op.Conv(nir.Conv.Bitcast, cls.ty, slot))
+        initFields(nir.Val.Local(result, cls.ty))
+      }
+      val slot = if (lambdaStackSlots.isAllocated) lambdaStackSlots.getOrNull(n) else null
+      if (slot != null) {
+        if (!meta.usesMultiShotContinuations) stackAlloc(slot, n)
+        else {
+          // Multi-shot continuations relocate frames, allocate on the heap there
+          val inBoundary = buf.call(ContinuationInBoundarySig, ContinuationInBoundary, Nil, unwind)
+          val isInBoundary = buf.comp(nir.Comp.Ine, nir.Type.Int, inBoundary, zero, unwind)
+          val heapL, stackL, mergeL, heapObj, stackObj = fresh()
+          buf.branch(isInBoundary, nir.Next(heapL), nir.Next(stackL))
+          buf.label(heapL)
+          heapAlloc(heapObj)
+          buf.jump(nir.Next.Label(mergeL, Seq(nir.Val.Local(heapObj, cls.ty))))
+          buf.label(stackL)
+          stackAlloc(slot, stackObj)
+          buf.jump(nir.Next.Label(mergeL, Seq(nir.Val.Local(stackObj, cls.ty))))
+          buf.label(mergeL, Seq(nir.Val.Local(n, cls.ty)))
+        }
+      } else
+        impl.name match {
+          case implName: nir.Global.Member if captures.isEmpty && meta.hasConstantInstance(implName, desc) =>
+            // Statically allocated instance, see Generate.genLambdaInstances
+            val instance = nir.LambdaDescriptor.constantInstance(implName)
+            val value = nir.Val.Global(instance, nir.Type.Ptr)
+            buf.let(n, copyOrNamedValue(n, cls.ty, value), unwind)
+          case _ => heapAlloc(n)
+        }
     }
 
     def genConvOp(
@@ -1719,7 +1945,7 @@ private[scalanative] object Lower {
           label(resultL, Seq(nir.Val.Local(n, op.resty)))
 
         // Remove redundant `bitcast ptr %x to ptr`
-        case nir.Op.Conv(nir.Conv.Bitcast, toty, value) if platform.useOpaquePointers && isPtrInLLVM(toty) && isPtrInLLVM(value.ty) =>
+        case nir.Op.Conv(nir.Conv.Bitcast, toty, value) if isPtrInLLVM(toty) && isPtrInLLVM(value.ty) =>
           let(n, nir.Op.Copy(genVal(buf, value)), unwind)
 
         case nir.Op.Conv(conv, ty, value) =>
@@ -1898,6 +2124,15 @@ private[scalanative] object Lower {
       )
     }
 
+    private lazy val unboxFields: Map[nir.Type, nir.Global.Member] =
+      nir.Type.boxClasses.iterator.flatMap { name =>
+        val boxed: nir.Type = nir.Type.Ref(name)
+        ClassRef.unapply(name).map(_.fields).collect {
+          case Seq(field) if field.attrs.isFinal && field.ty == nir.Type.unbox(boxed) =>
+            boxed -> field.name
+        }
+      }.toMap
+
     def genUnboxOp(
         buf: nir.InstructionBuilder,
         n: nir.Local,
@@ -1905,22 +2140,32 @@ private[scalanative] object Lower {
     )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
       val nir.Op.Unbox(ty, v) = op
       val from = genVal(buf, v)
+      val rt = op.resty
 
-      val methodName = UnboxTo(ty)
-      val moduleName = methodName.top
+      (ty, from.ty, unboxFields.get(ty)) match {
+        case (boxed: nir.Type.Ref, ref: nir.Type.Ref, Some(field)) if ref.name == boxed.name =>
+          def load(id: nir.Local, obj: nir.Val): Unit =
+            genFieldloadOp(buf, id, nir.Op.Fieldload(rt, obj, field))
 
-      val unboxTy =
-        nir.Type.Function(Seq(nir.Type.Ref(moduleName), ty), nir.Type.unbox(ty))
-
-      buf.let(
-        n,
-        nir.Op.Call(
-          unboxTy,
-          nir.Val.Global(methodName, nir.Type.Ptr),
-          Seq(nir.Val.Null, from)
-        ),
-        unwind
-      )
+          if (!ref.nullable) load(n, from)
+          else {
+            // Only the field-load edge proves the box non-null. A later use of `from` can still throw.
+            val loadL, doneL = fresh()
+            val nonNull = nir.Val.Local(fresh(), ref.copy(nullable = false))
+            val raw = nir.Val.Local(fresh(), rt)
+            val isNull = buf.comp(nir.Comp.Ieq, ref, from, nir.Val.Null, unwind)
+            val zero = nir.Val.Zero(rt).canonicalize
+            buf.branch(isNull, nir.Next.Label(doneL, Seq(zero)), nir.Next.Label(loadL, Seq(from)))
+            buf.label(loadL, Seq(nonNull))
+            load(raw.id, nonNull)
+            buf.jump(doneL, Seq(raw))
+            buf.label(doneL, Seq(nir.Val.Local(n, rt)))
+          }
+        case _ =>
+          val methodName = UnboxTo(ty)
+          val unboxTy = nir.Type.Function(Seq(nir.Type.Ref(methodName.top), ty), rt)
+          buf.let(n, nir.Op.Call(unboxTy, nir.Val.Global(methodName, nir.Type.Ptr), Seq(nir.Val.Null, from)), unwind)
+      }
     }
 
     def genModuleOp(
@@ -1935,7 +2180,7 @@ private[scalanative] object Lower {
           val instance = name.member(nir.Sig.Generated("instance"))
           buf.let(
             n,
-            nir.Op.Copy(nir.Val.Global(instance, nir.Type.Ptr)),
+            copyOrNamedValue(n, nir.Type.Ref(name), nir.Val.Global(instance, nir.Type.Ptr)),
             unwind
           )
 
@@ -2127,21 +2372,36 @@ private[scalanative] object Lower {
 
     def genStringVal(value: String): nir.Val = {
       val StringCls = ClassRef.unapply(nir.Rt.StringName).get
-      val CharArrayCls = ClassRef.unapply(CharArrayName).get
 
-      val chars = value.toCharArray
-      val charsLength = nir.Val.Int(chars.length)
+      val charsLength = nir.Val.Int(value.length)
+      // Compact strings: one byte per char when every char is Latin1
+      val latin1 = JavaStrings.isLatin1(value)
+      /* A Latin1 payload is one data constant; its implicit NUL is past the
+       * end of the array. The stride is used only by the GC.
+       */
+      val (arrayName, stride, payload) =
+        if (latin1)
+          (
+            ByteArrayName,
+            1,
+            nir.Val.ByteString(
+              value.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1)
+            )
+          )
+        else
+          (
+            CharArrayName,
+            2,
+            nir.Val.ArrayValue(nir.Type.Char, value.toSeq.map(nir.Val.Char(_)))
+          )
       val charsConst = meta.globalSections.constant(
         GlobalSections.Strings,
         nir.Val.StructValue(
-          rtti(CharArrayCls).const ::
+          meta.staticHeaderWord(ClassRef.unapply(arrayName).get) ::
             meta.lockWordVals :::
             charsLength ::
-            nir.Val.Int(2) :: // stride is used only by GC
-            nir.Val.ArrayValue(
-              nir.Type.Char,
-              chars.toSeq.map(nir.Val.Char(_))
-            ) :: Nil
+            nir.Val.Int(stride) ::
+            payload :: Nil
         )
       )
 
@@ -2153,15 +2413,17 @@ private[scalanative] object Lower {
         case nir.Rt.StringCountName =>
           charsLength
         case nir.Rt.StringCachedHashCodeName =>
-          nir.Val.Int(stringHashCode(value))
+          nir.Val.Int(JavaStrings.hashCode(value))
+        case nir.Rt.StringCoderName =>
+          nir.Val.Byte(JavaStrings.coder(latin1))
         case _ =>
           util.unreachable
       }
 
-      meta.globalSections.constant(
-        GlobalSections.Strings,
+      meta.globalSections.stringLiteral(
+        value,
         nir.Val.StructValue(
-          rtti(StringCls).const ::
+          meta.staticHeaderWord(StringCls) ::
             meta.lockWordVals ++
             fieldValues
         )
@@ -2267,21 +2529,6 @@ private[scalanative] object Lower {
       }
   }
 
-  // Update java.lang.String::hashCode whenever you change this method.
-  def stringHashCode(s: String): Int =
-    if (s.length == 0) {
-      0
-    } else {
-      val value = s.toCharArray
-      var hash = 0
-      var i = 0
-      while (i < value.length) {
-        hash = value(i) + ((hash << 5) - hash)
-        i += 1
-      }
-      hash
-    }
-
   val LARGE_OBJECT_MIN_SIZE = 8192
 
   val allocSig: nir.Type.Function =
@@ -2289,8 +2536,31 @@ private[scalanative] object Lower {
   def allocSig(clsType: nir.Type.RefKind): nir.Type.Function =
     allocSig.copy(ret = clsType)
 
+  private val ObjectHeader = nir.Global.Top("scala.scalanative.runtime.ObjectHeader$")
+
+  // runtime.ObjectHeader.rtti. Lowered to a load from the object header.
+  val ObjectRttiName: nir.Global.Member = ObjectHeader.member(nir.Sig.Extern("scalanative_object_rtti"))
+  val ObjectRtti: nir.Val.Global = nir.Val.Global(ObjectRttiName, nir.Type.Ptr)
+
+  // runtime.ObjectHeader.hasRtti, `(object, rtti constant) => Boolean`, see genIsExactClass.
+  val ObjectHasRttiName: nir.Global.Member = ObjectHeader.member(nir.Sig.Extern("scalanative_object_has_rtti"))
+  val ObjectHasRttiSig: nir.Type.Function =
+    nir.Type.Function(Seq(nir.Type.Ptr, nir.Type.Ptr), nir.Type.Bool)
+  // The same with a reference, which may be null
+  val ObjectHasRttiRefSig: nir.Type.Function =
+    nir.Type.Function(Seq(nir.Rt.Object, nir.Rt.Class), nir.Type.Bool)
+  val ObjectHasRtti: nir.Val.Global = nir.Val.Global(ObjectHasRttiName, nir.Type.Ptr)
+
+  /** Whether `sig` is the one of ObjectHeader.rtti or hasRtti: they throw only the NullPointerException of a null guard */
+  def isObjectHeaderIntrinsic(sig: nir.Sig): Boolean =
+    sig == ObjectRttiName.sig || sig == ObjectHasRttiName.sig
+
   val allocSmallName = Extern("scalanative_GC_alloc_small")
   val alloc = nir.Val.Global(allocSmallName, allocSig)
+
+  val ContinuationInBoundaryName = Extern("scalanative_continuation_in_boundary")
+  val ContinuationInBoundarySig = nir.Type.Function(Nil, nir.Type.Int)
+  val ContinuationInBoundary = nir.Val.Global(ContinuationInBoundaryName, nir.Type.Ptr)
 
   val largeAllocName = Extern("scalanative_GC_alloc_large")
   val largeAlloc = nir.Val.Global(largeAllocName, allocSig)
@@ -2327,6 +2597,8 @@ private[scalanative] object Lower {
 
   val CharArrayName =
     nir.Global.Top("scala.scalanative.runtime.CharArray")
+  val ByteArrayName =
+    nir.Global.Top("scala.scalanative.runtime.ByteArray")
 
   val BoxesRunTime = nir.Global.Top("scala.runtime.BoxesRunTime$")
   val RuntimeBoxes = nir.Global.Top("scala.scalanative.runtime.Boxes$")
@@ -2615,6 +2887,7 @@ private[scalanative] object Lower {
     def externDecl(name: nir.Global.Member, signature: nir.Type.Function) = nir.Defn.Declare(nir.Attrs.None.withIsExtern(true), name, signature)
     buf += externDecl(allocSmallName, allocSig)
     buf += externDecl(largeAllocName, allocSig)
+    buf += externDecl(ContinuationInBoundaryName, ContinuationInBoundarySig)
     buf += externDecl(dyndispatchName, dyndispatchSig)
     buf += externDecl(ItableFindName, ItableFindSig)
     buf += externDecl(throwName, throwSig)
@@ -2636,6 +2909,7 @@ private[scalanative] object Lower {
     buf += nir.Rt.StringName
     buf ++= nir.Rt.jlStringFields
     buf += CharArrayName
+    buf += ByteArrayName
     buf += BoxesRunTime
     buf += RuntimeBoxes
     buf += unitName
@@ -2649,6 +2923,8 @@ private[scalanative] object Lower {
     buf ++= allArrayApply
     buf ++= allArrayUpdateGeneric
     buf ++= allArrayUpdate
+    buf += ObjectRttiName
+    buf += ObjectHasRttiName
     buf += throwDivisionByZero
     buf += throwClassCast
     buf += throwNullPointer

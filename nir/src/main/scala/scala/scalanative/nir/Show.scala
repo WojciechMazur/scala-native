@@ -394,6 +394,23 @@ object Show {
         onVal(slot)
         str(", ")
         onVal(value)
+      case Op.Lambda(desc, impl, captures) =>
+        str("lambda[")
+        rep(desc.traits, sep = ", ")(onGlobal)
+        str("; \"")
+        str(escapeQuotes(desc.sam.mangle))
+        str("\"; ")
+        rep(desc.captureTypes, sep = ", ")(onType)
+        desc.bridges.foreach { sig =>
+          str("; \"")
+          str(escapeQuotes(sig.mangle))
+          str("\"")
+        }
+        str("] ")
+        onVal(impl)
+        str("(")
+        rep(captures, sep = ", ")(onVal)
+        str(")")
       case Op.Arrayalloc(ty, init, zone) =>
         str("arrayalloc[")
         onType(ty)
@@ -740,14 +757,11 @@ object Show {
     private def escapeNewLine(s: String): String =
       """([^\\]|^)\n""".r.replaceAllIn(
         s,
-        _.matched.toSeq match {
-          case Seq(sngl)     => raw"\\n"
-          case Seq('$', snd) => raw"\$$\\n"
-          case Seq(fst, snd) => raw"\${fst}\\n"
-        }
+        m => scala.util.matching.Regex.quoteReplacement(m.group(1)) + raw"\\n"
       )
 
-    private def escapeQuotes(s: String): String = {
+    private def escapeQuotes(s: String): String = if (s.indexOf('"') < 0) s
+    else {
       val chars = s.toArray
       val out = mutable.UnrolledBuffer.empty[Char]
       var i = 0

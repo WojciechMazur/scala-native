@@ -569,9 +569,12 @@ object NetworkInterface {
   }
 
   private def unixImplGetHardwareAddress(ifName: String): Array[Byte] = {
-    if (LinktimeInfo.isLinux)
-      linuxImplGetHardwareAddress(ifName)
-    else
+    if (LinktimeInfo.isLinux) linuxImplGetHardwareAddress(ifName)
+    else if (LinktimeInfo.isCosmopolitan) {
+      // 0 when running on an OS without this ioctl
+      if (unixIf.SIOCGIFHWADDR != 0) linuxImplGetHardwareAddress(ifName)
+      else macOsImplGetHardwareAddress(ifName)
+    } else
       macOsImplGetHardwareAddress(ifName)
   }
 
@@ -633,14 +636,17 @@ object NetworkInterface {
       val hwAddress = new Array[Byte](6)
       val hwAddrBytes = request.at2.sa_data
 
-      for (j <- 0 until 6)
+      var j = 0
+      while (j < 6) {
         hwAddress(j) = hwAddrBytes(j)
+        j += 1
+      }
 
       hwAddress
     }
 
   private def unixImplGetIfMTU(ifName: String): Int = {
-    if (LinktimeInfo.isLinux)
+    if (LinktimeInfo.isLinux || LinktimeInfo.isCosmopolitan)
       linuxImplGetIfMTU(ifName)
     else
       macOsImplGetIfMTU(ifName)
@@ -690,7 +696,7 @@ object NetworkInterface {
   }
 
   private def unixImplGetIfFlags(ifName: String): Short = {
-    if (LinktimeInfo.isLinux)
+    if (LinktimeInfo.isLinux || LinktimeInfo.isCosmopolitan)
       linuxImplGetIfFlags(ifName)
     else
       macOsImplGetIfFlags(ifName)
@@ -941,13 +947,13 @@ private object unixIf {
   def IFF_RUNNING: CInt = extern
 
   @name("scalanative_siocgifflags")
-  def SIOCGIFFLAGS: CInt = extern
+  def SIOCGIFFLAGS: CLong = extern
 
   @name("scalanative_siocgifhwaddr")
-  def SIOCGIFHWADDR: CInt = extern
+  def SIOCGIFHWADDR: CLong = extern
 
   @name("scalanative_siocgifmtu")
-  def SIOCGIFMTU: CInt = extern
+  def SIOCGIFMTU: CLong = extern
 
   @name("scalanative_iff_up")
   def IFF_UP: CInt = extern

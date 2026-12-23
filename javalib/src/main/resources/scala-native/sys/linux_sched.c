@@ -1,6 +1,6 @@
 #if (defined(SCALANATIVE_COMPILE_ALWAYS) ||                                    \
      defined(__SCALANATIVE_JAVALIB_SYS_LINUX_SCHED_H)) &&                      \
-    defined(__linux__)
+    (defined(__linux__) || defined(__COSMOPOLITAN__))
 
 /* Define _GNU_SOURCE to make the CPU_* macros available.
  * This file is already GNU Linux specific, so adding more GNU does not
@@ -49,4 +49,4 @@ int scalanative_sched_cpuset_cardinality() {
     return (status < 0) ? -1 : CPU_COUNT(&cpuset);
 }
 
-#endif // __linux__
+#endif // __linux__ || __COSMOPOLITAN__

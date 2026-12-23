@@ -5,6 +5,10 @@ import scala.collection.mutable
 
 import scalanative.linker.{Class, ReachabilityAnalysis, ScopeInfo, Trait}
 
+private[scalanative] object Metadata {
+  val InternedStrings = nir.Global.Top("java.lang.InternedStrings$")
+}
+
 private[scalanative] class Metadata(
     val analysis: ReachabilityAnalysis.Result,
     val buildConfig: build.Config,
@@ -13,9 +17,40 @@ private[scalanative] class Metadata(
   def config: build.NativeConfig = buildConfig.compilerConfig
   private implicit def self: Metadata = this
 
-  final val usesLockWords = platform.isMultithreadingEnabled
+  /** See `build.Config.keepsFramePointers` */
+  final val keepFramePointers: Boolean =
+    buildConfig.keepsFramePointers
+
+  /** Whole-program facts that code generation reads besides the definitions
+   *  emitted to a file. Files generated with other facts are not reused, see
+   *  IncrementalCodeGenContext.
+   */
+  def emissionFacts: Seq[Any] =
+    Seq(
+      keepFramePointers,
+      usesCompactClassRefs,
+      usesCompactHeaders,
+      listsStringLiterals
+    )
+
+  /** String.intern is reachable: literals are listed in the StringList section
+   */
+  final val listsStringLiterals: Boolean =
+    analysis.infos.contains(Metadata.InternedStrings)
+
+  /** See ClassReference */
+  final val usesCompactHeaders = ClassReference.usesCompactHeaders(config)
+
+  /** Headers have a second word, the lock word */
+  final val usesLockWords =
+    platform.isMultithreadingEnabled && !usesCompactHeaders
   val lockWordType = if (usesLockWords) Some(nir.Type.Ptr) else None
   private[codegen] val lockWordVals = lockWordType.map(_ => nir.Val.Null).toList
+
+  /** See ClassReference */
+  final val usesCompactClassRefs = ClassReference.isUsed(config)
+  val headerWordType: nir.Type =
+    if (usesCompactClassRefs) nir.Type.Long else nir.Type.Ptr
 
   val layouts = new CommonMemoryLayouts()
   val globalSections = new GlobalSections
@@ -38,6 +73,13 @@ private[scalanative] class Metadata(
   initTraitMetadata()
   initClassMetadata()
 
+  val classBase = new ClassBase
+
+  /** The first header word of a statically allocated instance */
+  private[codegen] def staticHeaderWord(cls: Class): nir.Val =
+    if (usesCompactClassRefs) classBase.headerWord(cls)
+    else rtti(cls).const
+
   // Traits some class does not store in the itable slot where their lookup
   // starts, with the largest number of slots between. Computed before
   // lowering, which reads it from several threads.
@@ -56,6 +98,61 @@ private[scalanative] class Metadata(
 
   lazy val linkedEnums: Seq[(nir.Global.Top, nir.Global.Member)] =
     linker.LinkedEnums.linked(analysis)
+
+  /** Class instantiated by given nir.Op.Lambda */
+  def lambdaClass(desc: nir.LambdaDescriptor, impl: nir.Global): Class =
+    linker.LambdaClasses.classOf(analysis, desc, impl)
+
+  // Descriptor of the static instance of each non-capturing implementation
+  private lazy val constantLambdaDescriptors = {
+    val instances =
+      mutable.LinkedHashMap.empty[nir.Global.Member, nir.LambdaDescriptor]
+    analysis.defns.foreach {
+      case defn: nir.Defn.Define =>
+        defn.insts.foreach {
+          case nir.Inst.Let(
+                _,
+                nir.Op.Lambda(
+                  desc,
+                  nir.Val.Global(impl: nir.Global.Member, _),
+                  Seq()
+                ),
+                _
+              ) =>
+            instances.getOrElseUpdate(impl, desc)
+          case _ => ()
+        }
+      case _ => ()
+    }
+    instances
+  }
+
+  /** Non-capturing lambdas, each has a static instance */
+  lazy val constantLambdas
+      : Seq[(nir.Global.Member, nir.LambdaDescriptor, Class)] =
+    constantLambdaDescriptors.iterator.map {
+      case (impl, desc) => (impl, desc, lambdaClass(desc, impl))
+    }.toSeq
+
+  /** An implementation shared by descriptors has an instance for the first */
+  def hasConstantInstance(
+      impl: nir.Global.Member,
+      desc: nir.LambdaDescriptor
+  ): Boolean = {
+    val instanceDesc = constantLambdaDescriptors.getOrElse(impl, null)
+    instanceDesc != null && instanceDesc == desc
+  }
+
+  /** Lambda allocations (per method) that can be placed on the stack */
+  lazy val stackAllocatedLambdas: Map[nir.Global, nir.LocalMap[Class]] =
+    if (config.optimizerConfig.stackAllocateLambdas && config.mode != build.Mode.Debug && config.optimize)
+      LambdaEscapeAnalysis(analysis)
+    else Map.empty
+
+  /** Multi-shot continuations relocate frames, see docs/contrib/nir.md */
+  lazy val usesMultiShotContinuations: Boolean =
+    analysis.preprocessorDefinitions
+      .exists(_.name == "__SCALANATIVE_DELIMCC_MULTISHOT")
 
   /** Proxies of reflectively called methods, registered at startup */
   lazy val reflectiveProxies: nir.Defn.Const =

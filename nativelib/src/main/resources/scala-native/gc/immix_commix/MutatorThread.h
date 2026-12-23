@@ -24,6 +24,9 @@
 #define GC_WAKEUP_CONDVAR
 #endif
 
+// Set in stackTop while becoming Managed without the thread list lock
+#define MutatorThread_admittingTag ((intptr_t)1)
+
 typedef struct {
     _Atomic(GC_MutatorThreadState) state;
     atomic_intptr_t stackTop;
@@ -96,6 +99,12 @@ void MutatorThread_returnToHost(MutatorThread *self);
 // Thread State Checks
 // =============================================================================
 
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+// Becomes Managed without the thread list lock unless a collection is
+// stopping threads; returns false then, and the caller takes the lock.
+bool MutatorThread_admitWithoutLock(MutatorThread *self);
+#endif
+
 // Stack bounds accessors
 // allowEstimated: if true, may return estimated stack top from threadInfo when
 // not at safepoint May return NULL if not at safepoint and allowEstimated is
@@ -121,6 +130,13 @@ void MutatorThreads_afterForkChild(void);
 void MutatorThreads_init(void);
 bool MutatorThreads_add(MutatorThread *node);
 void MutatorThreads_remove(MutatorThread *node);
+
+// Bytes of the threads removed from the list, updated under its lock
+extern atomic_uint_least64_t MutatorThreads_exitedAllocatedBytes;
+// Adds the thread's bytes to that total, with the list lock held
+void MutatorThread_retireAllocatedBytes(MutatorThread *thread);
+// Bytes of all threads, with the list lock held or the world stopped
+uint64_t MutatorThreads_allocatedBytes(void);
 
 #define MutatorThreads_foreach(list, node)                                     \
     for (MutatorThreads node = list; node != NULL; node = node->next)

@@ -1,6 +1,6 @@
 package scala.scalanative.codegen
 
-import scala.scalanative.build.{Config, Discover, TargetTriple}
+import scala.scalanative.build.{Config, TargetTriple}
 
 private[scalanative] case class PlatformInfo(
     targetTriple: Option[String],
@@ -8,7 +8,6 @@ private[scalanative] case class PlatformInfo(
     targetsAppleArm64: Boolean,
     is32Bit: Boolean,
     isMultithreadingEnabled: Boolean,
-    useOpaquePointers: Boolean,
     useGCYieldPointTraps: Boolean,
     useCxxExceptions: Boolean,
     alignmentOf64BitPrimitives: Int
@@ -18,13 +17,13 @@ private[scalanative] case class PlatformInfo(
 }
 private[scalanative] object PlatformInfo {
   def apply(config: Config): PlatformInfo = PlatformInfo(
-    targetTriple = config.compilerConfig.targetTriple,
+    // The Cosmopolitan triple is not known to LLVM, cosmocc sets the target
+    targetTriple = config.compilerConfig.targetTriple
+      .filterNot(_ => config.targetsCosmopolitan),
     targetsWindows = config.targetsWindows,
     targetsAppleArm64 = config.targetsApple && config.targetsAarch64,
     is32Bit = config.compilerConfig.is32BitPlatform,
     isMultithreadingEnabled = config.compilerConfig.multithreadingSupport,
-    useOpaquePointers =
-      Discover.features.opaquePointers(config.compilerConfig).isAvailable,
     useGCYieldPointTraps = config.useTrapBasedGCYieldPoints,
     useCxxExceptions = config.usingCppExceptions,
     alignmentOf64BitPrimitives = alignmentOf64BitPrimitives(

@@ -32,8 +32,8 @@ class MonetaryTest {
       // musl reports newlocale(en_US) as successful but populates only
       // C-equivalent monetary data
       assumeFalse(
-        "musl ships only C-equivalent locale data for en_US",
-        isMusl
+        "musl and Cosmopolitan ship only C-equivalent locale data for en_US",
+        isMusl || isCosmopolitan
       )
       errno = 0
 

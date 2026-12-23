@@ -9,6 +9,7 @@
 #include "State.h"
 #include "immix_commix/utils/MathUtils.h"
 #include "WeakReferences.h"
+#include "immix_commix/WeakSlots.h"
 #include "immix_commix/Settings.h"
 #include "shared/Parsing.h"
 #include "shared/Log.h"
@@ -28,6 +29,7 @@ NOINLINE void scalanative_GC_init() {
     GC_Log_Init();
     Settings_Init();
     Heap_Init(&heap, Settings_MinHeapSize(), Settings_MaxHeapSize());
+    WeakSlots_Init();
     Stack_Init(&stack, INITIAL_STACK_SIZE);
     Stack_Init(&weakRefStack, INITIAL_STACK_SIZE);
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
@@ -50,7 +52,7 @@ INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
 
     Object *alloc = (Object *)Allocator_AllocInline(
         &currentMutatorThread->allocator, &heap, size);
-    alloc->rtti = info;
+    Object_SetRtti((Object *)alloc, info);
     return (void *)alloc;
 }
 

@@ -52,6 +52,48 @@ private[interflow] trait Intrinsics { self: Interflow =>
       }
   }
 
+  /** `ClassTag.apply(Class)` */
+  private object ClassTagApply {
+    private val module = nir.Global.Top("scala.reflect.ClassTag$")
+    def unapply(name: nir.Global.Member): Option[nir.Global.Top] =
+      name match {
+        case nir.Global.Member(`module`, sig) =>
+          sig.unmangled match {
+            case nir.Sig.Method("apply", Seq(nir.Rt.Class, _), _) =>
+              Some(module)
+            case _ => None
+          }
+        case _ => None
+      }
+  }
+
+  /** Getter of the predefined `ClassTag`, by primitive class */
+  private val primitiveClassTags: Map[nir.Global.Top, String] = {
+    val prefix = "scala.scalanative.runtime.Primitive"
+    nir.Rt.PrimitiveTypes.collect {
+      case cls if cls.id.startsWith(prefix) => cls -> cls.id.stripPrefix(prefix)
+    }.toMap
+  }
+
+  /** The class of a reference known to be non-null and of an exact type */
+  private object KnownClass {
+    def unapply(value: nir.Val)(implicit state: State): Option[nir.Global] =
+      value match {
+        case VirtualRef(_, cls, _) => Some(cls.name)
+        case _                     =>
+          val ty = value match {
+            case InstanceRef(ty) => ty
+            case _               => value.ty
+          }
+          ty match {
+            case refty: nir.Type.RefKind
+                if refty.isExact && !refty.isNullable =>
+              Some(refty.className)
+            case _ => None
+          }
+      }
+  }
+
   def intrinsic(
       ty: nir.Type.Function,
       name: nir.Global.Member,
@@ -71,30 +113,34 @@ private[interflow] trait Intrinsics { self: Interflow =>
       )
 
     name match {
-      // The body of getClass loads the class without checking for null, so
-      // a receiver that may be null goes through a lookup, which checks it
+      // Read from the object header, lowered with the null guard of a
+      // receiver that may be null
       case nir.Global.Member(Object, nir.Rt.GetClassSig) =>
         val args = rawArgs.map(eval)
         args match {
-          case Seq(VirtualRef(_, cls, _)) =>
-            Some(nir.Val.Global(cls.name, nir.Rt.Class))
-          case Seq(value) =>
-            val objty = value match {
-              case InstanceRef(ty) => ty
-              case _               => value.ty
-            }
-            objty match {
-              case refty: nir.Type.RefKind if refty.isNullable =>
-                val obj = state.materialize(value)
-                val meth = state.emit(nir.Op.Method(obj, nir.Rt.GetClassSig))
-                Some(state.emit(nir.Op.Call(ty, meth, Seq(obj))))
-              case refty: nir.Type.RefKind if refty.isExact =>
-                Some(nir.Val.Global(refty.className, nir.Rt.Class))
-              case _ =>
-                None
-            }
+          case Seq(KnownClass(cls)) =>
+            Some(nir.Val.Global(cls, nir.Rt.Class))
+          case Seq(value) if value.ty.isInstanceOf[nir.Type.RefKind] =>
+            val obj = state.materialize(value)
+            val load = nir.Op.Call(ty, Lower.ObjectRtti, Seq(obj))
+            Some(state.emit(load, idempotent = true))
+          case Seq(_) =>
+            None
           case _ =>
             Some(emit(args))
+        }
+      // Inlined bodies carry the class tests of their type switches: fold them
+      // for an argument of known class, which then need not be materialized
+      case Lower.ObjectRttiName =>
+        rawArgs.map(eval) match {
+          case Seq(KnownClass(cls)) => Some(nir.Val.Global(cls, nir.Rt.Class))
+          case _                    => None
+        }
+      case Lower.ObjectHasRttiName =>
+        rawArgs.map(eval) match {
+          case Seq(KnownClass(cls), nir.Val.Global(rtti, nir.Rt.Class)) =>
+            Some(nir.Val.Bool(cls == rtti))
+          case _ => None
         }
       case nir.Global.Member(Class, nir.Rt.IsArraySig) =>
         val args = rawArgs.map(eval)
@@ -225,6 +271,33 @@ private[interflow] trait Intrinsics { self: Interflow =>
       case nir.Global.Member(nir.Rt.Runtime.name, nir.Rt.ToRawPtrSig) =>
         val Seq(_, value) = rawArgs
         Some(eval(nir.Op.Unbox(nir.Rt.BoxedPtr, value)))
+      // ClassTag(classOf[<primitive>]) => ClassTag.<Primitive>
+      case ClassTagApply(module) =>
+        val Seq(self, cls) = rawArgs
+        for {
+          id <- eval(cls) match {
+            case nir.Val.ClassOf(name: nir.Global.Top) =>
+              primitiveClassTags.get(name)
+            case _ => None
+          }
+          getter <- analysis
+            .infos(module)
+            .asInstanceOf[Class]
+            .members
+            .collectFirst {
+              case meth: Method if (meth.name.sig.unmangled match {
+                    case nir.Sig.Method(`id`, Seq(_), _) => true
+                    case _                               => false
+                  }) && hasOriginal(meth.name) =>
+                meth
+            }
+        } yield eval(
+          nir.Op.Call(
+            getter.ty,
+            nir.Val.Global(getter.name, nir.Type.Ptr),
+            Seq(self)
+          )
+        )
       case nir.Global.Member(nir.Global.Top(className), method) =>
         method.unmangled match {
           case nir.Sig.Method(methodName, _, _) =>

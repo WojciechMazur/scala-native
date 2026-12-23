@@ -315,6 +315,7 @@ private[scalanative] object TargetTriple {
     def parse(str: String): String = str match {
       case os if os.startsWith("ananas")      => Ananas
       case os if os.startsWith("cloudabi")    => CloudABI
+      case os if os.startsWith("cosmo")       => Cosmo
       case os if os.startsWith("darwin")      => Darwin
       case os if os.startsWith("dragonfly")   => DragonFly
       case os if os.startsWith("freebsd")     => FreeBSD
@@ -365,6 +366,8 @@ private[scalanative] object TargetTriple {
     final val Ananas = "ananas"
     final val CUDA = "cuda"
     final val CloudABI = "cloudabi"
+    // Not an LLVM OS: Cosmopolitan libc, used only by Scala Native tooling
+    final val Cosmo = "cosmo"
     final val Contiki = "contiki"
     final val Darwin = "darwin"
     final val DragonFly = "dragonfly"

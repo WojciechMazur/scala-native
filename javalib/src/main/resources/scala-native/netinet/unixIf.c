@@ -38,7 +38,7 @@ int scalanative_iff_pointopoint() { return IFF_POINTOPOINT; }
 int scalanative_iff_running() { return IFF_RUNNING; }
 
 /* get flags */
-int scalanative_siocgifflags() { return SIOCGIFFLAGS; }
+unsigned long scalanative_siocgifflags() { return SIOCGIFFLAGS; }
 
 // FIXME macOS appears to not have this ioctl. Hard to find replacement.
 
@@ -46,10 +46,10 @@ int scalanative_siocgifflags() { return SIOCGIFFLAGS; }
 #define SIOCGIFHWADDR 0 // cause failure
 #endif
 /* Get hardware address */
-int scalanative_siocgifhwaddr() { return SIOCGIFHWADDR; }
+unsigned long scalanative_siocgifhwaddr() { return SIOCGIFHWADDR; }
 
 /* get MTU size */
-int scalanative_siocgifmtu() { return SIOCGIFMTU; }
+unsigned long scalanative_siocgifmtu() { return SIOCGIFMTU; }
 
 /* Interface is up.  */
 int scalanative_iff_up() { return IFF_UP; }

@@ -39,6 +39,9 @@ private[linker] class Reach(
       pos: nir.SourcePosition
   )
   private val delayedMethods = mutable.Set.empty[DelayedMethod]
+  private val lambdaDescriptors =
+    mutable.Map.empty[nir.Global.Top, nir.LambdaDescriptor]
+  private val synthesizedNames = mutable.Set.empty[nir.Global.Top]
 
   // See LinkedEnums
   private val enumClasses = mutable.Set.empty[nir.Global.Top]
@@ -61,7 +64,7 @@ private[linker] class Reach(
   // check out comment in scala.scalanative.linker.ReachabilitySuite
   val reachStaticConstructors = sys.props
     .get("scala.scalanative.linker.reachStaticConstructors")
-    .flatMap(v => scala.util.Try(v.toBoolean).toOption)
+    .flatMap(v => build.BooleanOption.tryParse(v).toOption)
     .forall(_ == true)
 
   loader.classesWithEntryPoints.foreach { clsName =>
@@ -877,7 +880,13 @@ private[linker] class Reach(
 
     case nir.Op.Classalloc(n, zoneHandle) =>
       classInfo(n).foreach(reachAllocation)
-      zoneHandle.foreach(reachVal)
+      zoneHandle.foreach { zone =>
+        reachVal(zone)
+        // Lowered to a call of SafeZone.allocImpl on the zone. Nothing else
+        // may refer to the method of the class of the zone when the optimizer
+        // has found that class out.
+        reachMethodTargets(zone.ty, codegen.Lower.safeZoneAllocImpl.sig)
+      }
     case nir.Op.Fieldload(ty, v, n) =>
       reachType(ty)
       reachVal(v)
@@ -925,6 +934,10 @@ private[linker] class Reach(
     case nir.Op.Varstore(slot, value) =>
       reachVal(slot)
       reachVal(value)
+    case nir.Op.Lambda(desc, impl, captures) =>
+      // A specialized class reaches the implementation itself if it calls it
+      if (!reachLambda(desc, impl)) reachVal(impl)
+      captures.foreach(reachVal)
     case nir.Op.Arrayalloc(ty, init, zoneHandle) =>
       classInfo(nir.Type.toArrayClass(ty)).foreach(reachAllocation)
       reachType(ty)
@@ -941,6 +954,106 @@ private[linker] class Reach(
       reachVal(value)
     case nir.Op.Arraylength(arr) =>
       reachVal(arr)
+  }
+
+  /** Synthesize (once per shape) and allocate the class implementing lambdas of
+   *  the given shape. Returns whether it is a class specialized for `impl`.
+   */
+  def reachLambda(desc: nir.LambdaDescriptor, impl: nir.Val.Global)(implicit
+      srcPosition: nir.SourcePosition
+  ): Boolean = {
+    reachLambdaShape(desc)
+    impl.name match {
+      case implName: nir.Global.Member
+          if LambdaClasses.isSpecializing(config) =>
+        val name = desc.specializedClassName(implName)
+        loadSynthesized(name) {
+          // Linktime conditions are resolved before the body is embedded
+          val implDefn = lookup(implName, ignoreIfUnavailable = true)
+            .map(preprocessDefn)
+            .collect { case defn: nir.Defn.Define => defn }
+          // Position of the implementation is visible in stack traces
+          LambdaClasses.synthesizeSpecialized(
+            desc,
+            implName,
+            implDefn,
+            embed = LambdaClasses.embedsImplementation(config)
+          )(implDefn.fold(srcPosition)(_.pos))
+        }
+        classInfo(name) match {
+          // The name depends only on `impl`, another descriptor may own it
+          case Some(cls) if !cls.parent.exists(_.name == desc.className) =>
+            reachGenericLambda(desc)
+          case info =>
+            info.foreach { cls =>
+              cls.lambdaDescriptor = Some(desc)
+              cls.lambdaImpl = Some(implName)
+              reachAllocation(cls)
+            }
+            true
+        }
+      case _ => reachGenericLambda(desc)
+    }
+  }
+
+  private def reachGenericLambda(
+      desc: nir.LambdaDescriptor
+  )(implicit srcPosition: nir.SourcePosition): Boolean = {
+    val name = desc.genericClassName
+    loadSynthesized(name)(LambdaClasses.synthesizeGeneric(desc))
+    classInfo(name).foreach { cls =>
+      cls.lambdaDescriptor = Some(desc)
+      reachGlobal(desc.implField)
+      reachAllocation(cls)
+    }
+    false
+  }
+
+  /** Re-linking after optimization reuses the (optimized) definitions of a
+   *  synthesized class, a classpath class must not take its name
+   */
+  private def loadSynthesized(
+      name: nir.Global.Top
+  )(synthesize: => Seq[nir.Defn]): Unit = loader match {
+    case _: ClassLoader.FromMemory =>
+      if (!loaded.contains(name))
+        storeSynthesized(name, loader.load(name).getOrElse(synthesize))
+    case _ =>
+      if (synthesizedNames.add(name)) {
+        // Also a class already reached through the classpath
+        if (loaded.contains(name) || loader.load(name).isDefined)
+          fail(s"${name.show} conflicts with a class synthesized for lambdas")
+        storeSynthesized(name, synthesize)
+      }
+  }
+  private def storeSynthesized(
+      name: nir.Global.Top,
+      defns: Seq[nir.Defn]
+  ): Unit = {
+    val scope = mutable.Map.empty[nir.Global, nir.Defn]
+    defns.foreach(defn => scope(defn.name) = defn)
+    loaded(name) = scope
+  }
+
+  private def reachLambdaShape(
+      desc: nir.LambdaDescriptor
+  )(implicit srcPosition: nir.SourcePosition): Unit = {
+    val name = desc.className
+    lambdaDescriptors.get(name) match {
+      case Some(existing) =>
+        if (existing != desc)
+          fail(
+            s"Lambda class name conflict for ${name.show}: $existing and $desc"
+          )
+      case None =>
+        lambdaDescriptors(name) = desc
+        loadSynthesized(name)(LambdaClasses.synthesize(desc))
+        classInfo(name).foreach { cls =>
+          cls.lambdaDescriptor = Some(desc)
+          // Fields are always written when lowering Op.Lambda
+          desc.captureFields.foreach(reachGlobal)
+        }
+    }
   }
 
   def reachNext(

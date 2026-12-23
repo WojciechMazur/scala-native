@@ -17,14 +17,31 @@ abstract class GenericFileSystemProvider extends FileSystemProvider {
   type AttributeViewMapping = SMap[AttributeViewClass, GenericViewCtor]
 
   protected def fs: FileSystem
+  def defaultFileSystem: FileSystem = fs
   protected def knownFileAttributeViews: AttributeViewMapping
+
+  private[fs] def supportsFileAttributeView(tpe: AttributeViewClass): Boolean =
+    knownFileAttributeViews.contains(tpe)
+
+  private[fs] def supportsFileAttributeView(name: String): Boolean =
+    GenericFileSystemProvider.viewsByName
+      .get(name)
+      .exists(supportsFileAttributeView(_))
+
+  private[fs] def supportedFileAttributeViews(): Set[String] = {
+    val names = new java.util.HashSet[String]()
+    GenericFileSystemProvider.viewsByName.foreach {
+      case (name, tpe) => if (supportsFileAttributeView(tpe)) names.add(name)
+    }
+    names
+  }
 
   override def getScheme(): String = "file"
 
   override def newFileSystem(uri: URI, env: Map[String, _]): FileSystem =
     if (uri.getPath() != "/") {
       throw new IllegalArgumentException("Path component should be '/'")
-    } else if (uri.getScheme() != "file") {
+    } else if (!"file".equalsIgnoreCase(uri.getScheme())) {
       throw new IllegalArgumentException("URI does not match this provider.")
     } else {
       throw new FileSystemAlreadyExistsException()
@@ -33,23 +50,22 @@ abstract class GenericFileSystemProvider extends FileSystemProvider {
   override def getFileSystem(uri: URI): FileSystem =
     if (uri.getPath() != "/") {
       throw new IllegalArgumentException("Path component should be '/'")
-    } else if (uri.getScheme() != "file") {
+    } else if (!"file".equalsIgnoreCase(uri.getScheme())) {
       throw new IllegalArgumentException("URI does not match this provider")
     } else {
       fs
     }
 
   override def getPath(uri: URI): Path =
-    if (uri.getScheme() != "file") {
+    if (!"file".equalsIgnoreCase(uri.getScheme())) {
       throw new IllegalArgumentException("URI scheme is not \"file\"")
-    } else if (!uri.getPath().startsWith("/")) {
+    } else if (uri.getPath() == null || !uri.getPath().startsWith("/")) {
       throw new IllegalArgumentException("URI is not hierarchical")
     } else {
-      fs.getPath(uri.getPath(), Array.empty)
+      fs.getPath(pathOf(uri), Array.empty)
     }
 
-  override def newFileSystem(path: Path, env: Map[String, _]): FileSystem =
-    newFileSystem(path.toUri(), env)
+  protected def pathOf(uri: URI): String = uri.getPath()
 
   override def newFileChannel(
       path: Path,
@@ -108,6 +124,7 @@ abstract class GenericFileSystemProvider extends FileSystemProvider {
 
   override def checkAccess(path: Path, modes: Array[AccessMode]): Unit = {
     val file = path.toFile()
+    if (!file.exists()) throw new NoSuchFileException(path.toString)
     if (modes.contains(AccessMode.READ) && !file.canRead())
       throw new AccessDeniedException(path.toString)
     if (modes.contains(AccessMode.WRITE) && !file.canWrite())
@@ -150,4 +167,15 @@ abstract class GenericFileSystemProvider extends FileSystemProvider {
   ): Unit =
     Files.setAttribute(path, attribute, value, options)
 
+}
+
+private object GenericFileSystemProvider {
+  private val viewsByName: SMap[String, Class[_ <: FileAttributeView]] = SMap(
+    "acl" -> classOf[AclFileAttributeView],
+    "basic" -> classOf[BasicFileAttributeView],
+    "dos" -> classOf[DosFileAttributeView],
+    "owner" -> classOf[FileOwnerAttributeView],
+    "posix" -> classOf[PosixFileAttributeView],
+    "user" -> classOf[UserDefinedFileAttributeView]
+  )
 }

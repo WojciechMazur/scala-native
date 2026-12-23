@@ -30,8 +30,8 @@ class WordexpTest {
 
   @Test def wordexpExpectBadcharError(): Unit = {
     assumeTrue(
-      "wordexp.scala is not implemented on Windows, OpenBSD, iOS, tvOS or watchOS",
-      !isWindows && !isOpenBSD && (isMac || !isApple)
+      "wordexp.scala is not implemented on Windows, OpenBSD, Cosmopolitan, iOS, tvOS or watchOS",
+      !isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple)
     )
     // musl and Termux's compatibility library accept ";" (return 0 with
     // the first word expanded only) where glibc returns WRDE_BADCHAR.
@@ -39,8 +39,8 @@ class WordexpTest {
       "musl and Termux wordexp do not return WRDE_BADCHAR for ';'",
       isMusl || LinktimeInfo.isAndroid
     )
-    if (!isWindows && !isOpenBSD && (isMac || !isApple)) Zone.acquire {
-      implicit z =>
+    if (!isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple))
+      Zone.acquire { implicit z =>
         val wrdeP = stackalloc[wordexp_t]()
 
         /* wordexp is defined as using the sh shell. That shell does not
@@ -55,17 +55,17 @@ class WordexpTest {
         } finally {
           wordfree(wrdeP)
         }
-    }
+      }
   }
 
   @Test def wordexpTildeExpansion: Unit = {
     assumeTrue(
-      "wordexp.scala is not implemented on Windows, OpenBSD, iOS, tvOS or watchOS",
-      !isWindows && !isOpenBSD && (isMac || !isApple)
+      "wordexp.scala is not implemented on Windows, OpenBSD, Cosmopolitan, iOS, tvOS or watchOS",
+      !isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple)
     )
 
-    if (!isWindows && !isOpenBSD && (isMac || !isApple)) Zone.acquire {
-      implicit z =>
+    if (!isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple))
+      Zone.acquire { implicit z =>
         val wrdeP = stackalloc[wordexp_t]()
 
         val pattern = "~"
@@ -86,13 +86,13 @@ class WordexpTest {
         } finally {
           wordfree(wrdeP)
         }
-    } // !isWindows && !isOpenBSD && (isMac || !isApple)
+      } // !isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple)
   }
 
   @Test def wordexpVariableSubstitution: Unit = {
     assumeTrue(
-      "wordexp.scala is not implemented on Windows, OpenBSD, iOS, tvOS or watchOS",
-      !isWindows && !isOpenBSD && (isMac || !isApple)
+      "wordexp.scala is not implemented on Windows, OpenBSD, Cosmopolitan, iOS, tvOS or watchOS",
+      !isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple)
     )
 
     /* The environment variable $HOME may not exist on all non-CI systems.
@@ -108,8 +108,8 @@ class WordexpTest {
       hasHomeEnvvar != null
     )
 
-    if (!isWindows && !isOpenBSD && (isMac || !isApple)) Zone.acquire {
-      implicit z =>
+    if (!isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple))
+      Zone.acquire { implicit z =>
         val wrdeP = stackalloc[wordexp_t]()
 
         val pattern = "Phil $HOME Ochs"
@@ -130,6 +130,6 @@ class WordexpTest {
         } finally {
           wordfree(wrdeP)
         }
-    } // !isWindows && !isOpenBSD && (isMac || !isApple)
+      } // !isWindows && !isOpenBSD && !isCosmopolitan && (isMac || !isApple)
   }
 }

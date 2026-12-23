@@ -30,28 +30,32 @@ int scalanative_test_callee_saved_roots_supported(void) { return 1; }
 
 // Holds slots[0..1] only in callee-saved registers during a collection.
 // clang-format off
-__attribute__((naked)) void
-scalanative_test_collect_holding_in_callee_saved_registers(void **slots) {
+// Not a naked function: GCC has none on aarch64. x28 is the thread pointer of
+// Cosmopolitan there.
+#define FUNCTION SYMBOL(scalanative_test_collect_holding_in_callee_saved_registers)
+__asm__(
+    ".text\n"
+    ".p2align 2\n"
+    ".globl " FUNCTION "\n"
+    FUNCTION ":\n"
 #if defined(__aarch64__)
-    __asm__ volatile(
         "stp x29, x30, [sp, #-48]!\n"
         "mov x29, sp\n"
-        "stp x27, x28, [sp, #16]\n"
+        "stp x27, x26, [sp, #16]\n"
         "str x19, [sp, #32]\n"
         "mov x19, x0\n"
-        "ldr x28, [x19]\n"
+        "ldr x26, [x19]\n"
         "ldr x27, [x19, #8]\n"
         "str xzr, [x19]\n"
         "str xzr, [x19, #8]\n"
         CALL(scalanative_test_callee_saved_roots_collect)
-        "str x28, [x19]\n"
+        "str x26, [x19]\n"
         "str x27, [x19, #8]\n"
         "ldr x19, [sp, #32]\n"
-        "ldp x27, x28, [sp, #16]\n"
+        "ldp x27, x26, [sp, #16]\n"
         "ldp x29, x30, [sp], #48\n"
-        "ret\n");
+        "ret\n"
 #else
-    __asm__ volatile(
         "pushq %rbp\n"
         "pushq %r13\n"
         "pushq %rbx\n"
@@ -66,9 +70,9 @@ scalanative_test_collect_holding_in_callee_saved_registers(void **slots) {
         "popq %rbx\n"
         "popq %r13\n"
         "popq %rbp\n"
-        "ret\n");
+        "ret\n"
 #endif
-}
+);
 // clang-format on
 
 #else

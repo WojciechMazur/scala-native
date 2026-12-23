@@ -125,10 +125,33 @@ sealed trait Config {
   def clangPP: Path = compilerConfig.clangPP
 
   /** The options passed to LLVM's linker. */
-  def linkingOptions: Seq[String] = compilerConfig.linkingOptions
+  def linkingOptions: Seq[String] =
+    if (!targetsCosmopolitan) compilerConfig.linkingOptions
+    else
+      withoutHostDefaults(
+        compilerConfig.linkingOptions,
+        Discover.linkingOptions()
+      )
 
   /** The compilation options passed to LLVM. */
-  def compileOptions: Seq[String] = compilerConfig.compileOptions
+  def compileOptions: Seq[String] =
+    if (!targetsCosmopolitan) compilerConfig.compileOptions
+    else
+      withoutHostDefaults(
+        compilerConfig.compileOptions,
+        Discover.compileOptions()
+      )
+
+  /** cosmocc brings its own headers and libraries: drop the host defaults (e.g.
+   *  Homebrew include/lib dirs) and clang-only flags added by [[Discover]].
+   */
+  private def withoutHostDefaults(
+      options: Seq[String],
+      hostDefaults: Seq[String]
+  ): Seq[String] = {
+    val dropped = hostDefaults.toSet
+    options.filterNot(dropped.contains)
+  }
 
   /** Should stubs be linked? */
   def linkStubs: Boolean = compilerConfig.linkStubs
@@ -146,18 +169,20 @@ sealed trait Config {
 
   protected def nameSuffix = if (testConfig) testSuffix else ""
 
-  private[scalanative] lazy val targetsWindows: Boolean = {
-    compilerConfig.targetTriple.fold(Platform.isWindows) { customTriple =>
-      customTriple.contains("win32") ||
-      customTriple.contains("windows")
-    }
-  }
+  /* Clang might cross compile, e.g. when it is a `zig cc` wrapper, so its
+   * target is used rather than the build host, see
+   * NativeConfig.configuredOrDetectedTripleName
+   */
+  private def targets(onHost: Boolean)(markers: String*): Boolean =
+    compilerConfig.configuredOrDetectedTripleName
+      .fold(onHost)(triple => markers.exists(triple.contains(_)))
+
+  private[scalanative] lazy val targetsWindows: Boolean =
+    targets(Platform.isWindows)("win32", "windows")
 
   /** Any of Apple platforms: macOS, iOS, tvOS, watchOS, visionOS */
   private[scalanative] lazy val targetsApple: Boolean =
-    compilerConfig.targetTriple.fold(Platform.isMac) { customTriple =>
-      Seq("mac", "apple", "darwin").exists(customTriple.contains(_))
-    }
+    targets(Platform.isMac)("mac", "apple", "darwin")
 
   /** macOS only, see [[targetsApple]] */
   private[scalanative] lazy val targetsMac: Boolean =
@@ -167,7 +192,7 @@ sealed trait Config {
    *  macOS, e.g. `iphoneos` or `appletvsimulator`.
    */
   private[scalanative] lazy val appleSdkName: Option[String] =
-    compilerConfig.targetTriple
+    compilerConfig.configuredOrDetectedTripleName
       .filter(_ => targetsApple)
       .map(TargetTriple.parse(_))
       .flatMap { triple =>
@@ -184,36 +209,30 @@ sealed trait Config {
         }
       }
 
-  private[scalanative] lazy val targetsMsys: Boolean = {
-    compilerConfig.targetTriple.fold(Platform.isMsys) { customTriple =>
-      customTriple.contains("windows-msys")
+  private[scalanative] lazy val targetsMsys: Boolean =
+    targets(Platform.isMsys)("windows-msys")
+
+  private[scalanative] lazy val targetsCygwin: Boolean =
+    targets(Platform.isCygwin)("windows-cygnus")
+
+  /** Cosmopolitan libc (APE binaries via cosmocc): POSIX, OS chosen at runtime
+   */
+  private[scalanative] lazy val targetsCosmopolitan: Boolean =
+    compilerConfig.targetTriple.exists { customTriple =>
+      TargetTriple.parse(customTriple).os == TargetTriple.OS.Cosmo
     }
-  }
-  private[scalanative] lazy val targetsCygwin: Boolean = {
-    compilerConfig.targetTriple.fold(Platform.isCygwin) { customTriple =>
-      customTriple.contains("windows-cygnus")
-    }
-  }
 
   private[scalanative] lazy val targetsLinux: Boolean =
-    compilerConfig.targetTriple.fold(Platform.isLinux) { customTriple =>
-      Seq("linux").exists(customTriple.contains(_))
-    }
+    targets(Platform.isLinux)("linux")
 
   private[scalanative] lazy val targetsFreeBSD: Boolean =
-    compilerConfig.targetTriple.fold(Platform.isFreeBSD) { customTriple =>
-      customTriple.contains("freebsd")
-    }
+    targets(Platform.isFreeBSD)("freebsd")
 
   private[scalanative] lazy val targetsOpenBSD: Boolean =
-    compilerConfig.targetTriple.fold(Platform.isOpenBSD) { customTriple =>
-      Seq("openbsd").exists(customTriple.contains(_))
-    }
+    targets(Platform.isOpenBSD)("openbsd")
 
   private[scalanative] lazy val targetsNetBSD: Boolean =
-    compilerConfig.targetTriple.fold(Platform.isNetBSD) { customTriple =>
-      Seq("netbsd").exists(customTriple.contains(_))
-    }
+    targets(Platform.isNetBSD)("netbsd")
 
   private[scalanative] lazy val targetsAarch64: Boolean =
     compilerConfig.configuredOrDetectedTriple.arch match {
@@ -221,8 +240,40 @@ sealed trait Config {
       case _                                                        => false
     }
 
+  private[scalanative] lazy val targetsX86_64: Boolean =
+    compilerConfig.configuredOrDetectedTriple.arch == TargetTriple.Arch.x86_64
+
+  /** Generated code and the runtime keep frame pointers, and stack traces walk
+   *  them. Compact unwind info on Apple arm64 needs them too. Outside Apple the
+   *  walk trusts frame records only in our own image, which a static library
+   *  shares with host code.
+   */
+  private[scalanative] lazy val keepsFramePointers: Boolean =
+    (targetsAarch64 || targetsX86_64) && !targetsWindows &&
+      !compilerConfig.is32BitPlatform &&
+      (targetsApple || compilerConfig.buildTarget != BuildTarget.LibraryStatic)
+
+  /** Stack traces name Scala methods from a table emitted by codegen. Not
+   *  needed on Apple platforms, where dladdr reads the full symbol table.
+   */
+  private[scalanative] lazy val usesSymbolTable: Boolean = !targetsApple
+
+  /** Keeps mangled names out of the ELF dynamic symbol table, which `strip`
+   *  cannot remove.
+   */
+  private[scalanative] lazy val hidesMangledSymbols: Boolean =
+    usesSymbolTable && !targetsWindows
+
   // see https://no-color.org/
   private[scalanative] lazy val noColor: Boolean = sys.env.contains("NO_COLOR")
+
+  /** Whether the program is built to be followed in a debugger: its local
+   *  variables are described and nothing is optimized, so the code is generated
+   *  to keep every one of them readable at every line.
+   */
+  private[scalanative] lazy val isDebuggerBuild: Boolean =
+    compilerConfig.sourceLevelDebuggingConfig.generateLocalVariables &&
+      compilerConfig.mode == Mode.debug
 
   /** Trap-based safepoints coordinate STW across mutators; they require
    *  multithreaded linking and must stay off when `multithreadingSupport` is
@@ -230,6 +281,10 @@ sealed trait Config {
    */
   private[scalanative] lazy val useTrapBasedGCYieldPoints =
     compilerConfig.gc match {
+      // Cosmopolitan: one IR serves both x86_64 and aarch64, while the aarch64
+      // trap trampoline needs arch-specific inline asm; poll conditionally.
+      case GC.Immix | GC.Commix | GC.Experimental if targetsCosmopolitan =>
+        false
       case GC.Immix | GC.Commix | GC.Experimental =>
         compilerConfig.multithreadingSupport && {
           /* GarbageCollectorConfig.trapBasedYieldPoints, else the

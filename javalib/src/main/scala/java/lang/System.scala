@@ -6,15 +6,16 @@ import java.util.WindowsHelperMethods
 import java.{util => ju}
 
 import scala.scalanative.ffi.time
+import scala.scalanative.javalib.io.Terminal
+import scala.scalanative.libc.string
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.posix.pwdOps._
 import scala.scalanative.posix.{pwd, unistd}
 import scala.scalanative.runtime.javalib.Proxy
-import scala.scalanative.runtime.{Intrinsics, Platform}
+import scala.scalanative.runtime.{ByteArray, Intrinsics, Platform, toRawPtr}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.FileApi._
-import scala.scalanative.windows.FileApiExt.MAX_PATH
 import scala.scalanative.windows.ProcessEnvApi._
 import scala.scalanative.windows.UserEnvApi._
 import scala.scalanative.windows.WinBaseApi._
@@ -24,7 +25,7 @@ import scala.scalanative.windows.winnt.AccessToken
 final class System private ()
 
 object System {
-  import EnvVars.envVars
+  import EnvVars.{envVars, envVarsByFoldedName}
 
   def arraycopy(
       src: Object,
@@ -80,7 +81,8 @@ object System {
   def getenv(): ju.Map[String, String] = envVars
   def getenv(key: String): String = {
     ju.Objects.requireNonNull(key)
-    envVars.get(if (isWindows) key.toUpperCase() else key)
+    if (isWindows) envVarsByFoldedName.get(key)
+    else EnvVars.getUnix(key)
   }
 
   /** The console attached to the process, or null if standard input or standard
@@ -362,7 +364,16 @@ private[java] object SystemProperties {
 
   @volatile private var currentState = defaultState()
 
-  def getProperties(): ju.Properties = currentState.getProperties()
+  // `currentState` is still null when a property is read while this object is
+  // being initialised, e.g. by a module initialiser reached from the
+  // setOSProps callback. Only the OS properties exist at that point.
+  private def state(): PropertyState = {
+    val state = currentState
+    if (state != null) state
+    else new PropertyState(osProperties, false)
+  }
+
+  def getProperties(): ju.Properties = state().getProperties()
 
   def setProperties(properties: ju.Properties): Unit = {
     currentState =
@@ -371,7 +382,7 @@ private[java] object SystemProperties {
   }
 
   private def propertiesFor(name: String): ju.Properties = {
-    val state = currentState
+    val state = this.state()
     state.maybeInitializeProperty(name)
     state.properties
   }
@@ -410,13 +421,9 @@ private[java] object SystemProperties {
     if (isWindows) {
       sysProps.setProperty("file.separator", "\\")
       sysProps.setProperty("path.separator", ";")
-      sysProps.setProperty(
-        "java.io.tmpdir", {
-          val buffer: Ptr[scala.Byte] = stackalloc[scala.Byte](MAX_PATH)
-          GetTempPathA(MAX_PATH, buffer)
-          fromCString(buffer)
-        }
-      )
+      sysProps.setProperty("stdin.encoding", Terminal.windowsStdinEncoding())
+      readWideString(GetTempPathW(_, _))
+        .foreach(sysProps.setProperty("java.io.tmpdir", _))
     } else {
       sysProps.setProperty("file.separator", "/")
       sysProps.setProperty("path.separator", ":")
@@ -434,14 +441,48 @@ private[java] object SystemProperties {
     sysProps
   }
 
-  private def getCurrentDirectory(): Option[String] = {
-    val bufSize = 1024.toUInt
-    if (isWindows) {
-      val buf: Ptr[CChar16] = stackalloc[CChar16](bufSize)
-      if (GetCurrentDirectoryW(bufSize, buf) != 0)
-        Some(fromCWideString(buf, StandardCharsets.UTF_16LE))
+  // For Win32 calls returning the string length, or the required buffer size
+  // (terminator included) when the buffer is too small
+  private[java] def readWideString(
+      get: (UInt, Ptr[CChar16]) => UInt
+  ): Option[String] = {
+    def attempt(size: UInt): Either[UInt, Option[String]] = {
+      val buf: Ptr[CChar16] = stackalloc[CChar16](size)
+      val len = get(size, buf)
+      if (len == 0.toUInt) Right(None)
+      else if (len < size)
+        Right(Some(fromCWideString(buf, StandardCharsets.UTF_16LE)))
+      else Left(len)
+    }
+    attempt(InitialWideBufferSize) match {
+      case Right(result) => result
+      case Left(size)    => attempt(size).toOption.flatten
+    }
+  }
+
+  // For Win32 calls taking the buffer size by pointer and updating it to the
+  // required size on failure
+  private def readWideStringWithSize(
+      get: (Ptr[CChar16], Ptr[UInt]) => Boolean
+  ): Option[String] = {
+    val size = stackalloc[UInt]()
+    def attempt(): Option[String] = {
+      val buf: Ptr[CChar16] = stackalloc[CChar16](!size)
+      if (get(buf, size)) Some(fromCWideString(buf, StandardCharsets.UTF_16LE))
       else None
-    } else {
+    }
+    !size = InitialWideBufferSize
+    attempt().orElse {
+      if (!size > InitialWideBufferSize) attempt() else None
+    }
+  }
+
+  private def InitialWideBufferSize = 261.toUInt // MAX_PATH + 1
+
+  private def getCurrentDirectory(): Option[String] = {
+    if (isWindows) readWideString(GetCurrentDirectoryW(_, _))
+    else {
+      val bufSize = 1024.toUInt
       val buf: Ptr[scala.Byte] = stackalloc[scala.Byte](bufSize)
       val cwd = unistd.getcwd(buf, bufSize)
       Option(cwd).map(fromCString(_))
@@ -451,12 +492,7 @@ private[java] object SystemProperties {
   private def getUserHomeDirectory(): Option[String] = {
     if (isWindows) {
       WindowsHelperMethods.withUserToken(AccessToken.TOKEN_QUERY) { token =>
-        val bufSize = stackalloc[UInt]()
-        !bufSize = 256.toUInt
-        val buf: Ptr[CChar16] = stackalloc[CChar16](!bufSize)
-        if (GetUserProfileDirectoryW(token, buf, bufSize))
-          Some(fromCWideString(buf, StandardCharsets.UTF_16LE))
-        else None
+        readWideStringWithSize(GetUserProfileDirectoryW(token, _, _))
       }
     } else {
       val buf = stackalloc[pwd.passwd]()
@@ -482,13 +518,13 @@ private[java] object SystemProperties {
       bufSize
     ) match {
       case 0 => None
-      case _ => Some(fromCWideString(buf, StandardCharsets.UTF_16))
+      case _ => Some(fromCWideString(buf, StandardCharsets.UTF_16LE))
     }
   }
 
   private def getUserLanguage(): Option[String] = {
     if (isWindows) {
-      getUserLocaleInfo(LOCALE_SISO639LANGNAME2, bufSize = 9.toUInt)
+      getUserLocaleInfo(LOCALE_SISO639LANGNAME, bufSize = 9.toUInt)
     } else {
       Option(getenv("LANG")).map(_.takeWhile(_ != '_'))
     }
@@ -496,7 +532,7 @@ private[java] object SystemProperties {
 
   private def getUserCountry(): Option[String] = {
     if (isWindows) {
-      getUserLocaleInfo(LOCALE_SISO3166CTRYNAME2, bufSize = 9.toUInt)
+      getUserLocaleInfo(LOCALE_SISO3166CTRYNAME, bufSize = 9.toUInt)
     } else {
       Option(getenv("LANG")).map(
         _.dropWhile(_ != '_')
@@ -507,36 +543,117 @@ private[java] object SystemProperties {
   }
 
   private def getUserName(): Option[String] = {
-    def nonEmptyEnv(env: String) =
-      Option(getenv(env)).map(_.trim()).filterNot(_.isEmpty())
-    nonEmptyEnv("USER")
-      .orElse(nonEmptyEnv("LOGNAME"))
-      .orElse {
-        if (isWindows) None
-        else {
+    if (isWindows) {
+      Option(getenv("USERNAME"))
+        .filterNot(_.isEmpty())
+        .orElse(readWideStringWithSize(GetUserNameW(_, _)))
+    } else {
+      def nonEmptyEnv(env: String) =
+        Option(getenv(env)).map(_.trim()).filterNot(_.isEmpty())
+      nonEmptyEnv("USER")
+        .orElse(nonEmptyEnv("LOGNAME"))
+        .orElse {
           val passwd = stackalloc[pwd.passwd]()
           if (pwd.getpwuid(unistd.geteuid(), passwd) != 0) None
           else Option(passwd.pw_name).map(fromCString(_))
         }
-      }
+    }
   }
 }
 
 private object EnvVars {
-  val envVars: ju.Map[String, String] = {
+  // Capture an immutable snapshot of environ's raw bytes once on first access
+  // (skipping entries without '='). Both getenv(key) and getenv() read from
+  // this snapshot so they stay consistent with each other and immune to later
+  // setenv/unsetenv calls without eagerly decoding unrelated entries.
+  private lazy val rawUnixEntries: Array[Array[scala.Byte]] = {
+    val ptr: Ptr[CString] = unistd.environ
+    var count = 0
+    var i = 0
+    while (ptr(i) != null) {
+      val cstr = ptr(i)
+      val len = string.strlen(cstr).toInt
+      if (string.memchr(cstr, '=', len.toCSize) != null) {
+        count += 1
+      }
+      i += 1
+    }
+    val entries = new Array[Array[scala.Byte]](count)
+    var out = 0
+    i = 0
+    while (ptr(i) != null && out < count) {
+      val cstr = ptr(i)
+      val len = string.strlen(cstr).toInt
+      if (string.memchr(cstr, '=', len.toCSize) != null) {
+        entries(out) = ByteArray
+          .snapshot(len, toRawPtr(cstr))
+          .asInstanceOf[Array[scala.Byte]]
+        out += 1
+      }
+      i += 1
+    }
+    if (out == count) entries else ju.Arrays.copyOf(entries, out)
+  }
+
+  private def hasUnpairedSurrogate(s: String): Boolean = {
+    val len = s.length()
+    var i = 0
+    while (i < len) {
+      val c = s.charAt(i)
+      if (Character.isHighSurrogate(c)) {
+        if (i + 1 >= len || !Character.isLowSurrogate(s.charAt(i + 1)))
+          return true
+        i += 2
+      } else if (Character.isLowSurrogate(c)) {
+        return true
+      } else {
+        i += 1
+      }
+    }
+    false
+  }
+
+  private def indexOfEq(bytes: Array[scala.Byte]): Int = {
+    val len = bytes.length
+    var i = 0
+    while (i < len) {
+      if (bytes(i) == '='.toByte) return i
+      i += 1
+    }
+    -1
+  }
+
+  private def decodeValue(entry: Array[scala.Byte], eq: Int): String =
+    new String(entry, eq + 1, entry.length - eq - 1, StandardCharsets.UTF_8)
+
+  def getUnix(key: String): String = {
+    if (key.indexOf('=') >= 0 || key.indexOf('\u0000') >= 0) return null
+    if (hasUnpairedSurrogate(key)) return null
+    val keyBytes = key.getBytes(StandardCharsets.UTF_8)
+    val keyLen = keyBytes.length
+    val entries = rawUnixEntries
+    var i = 0
+    while (i < entries.length) {
+      val entry = entries(i)
+      if (entry.length > keyLen && entry(keyLen) == '='.toByte &&
+          ju.Arrays.equals(entry, 0, keyLen, keyBytes, 0, keyLen)) {
+        return decodeValue(entry, keyLen)
+      }
+      i += 1
+    }
+    null
+  }
+
+  lazy val envVars: ju.Map[String, String] = {
     def getEnvsUnix() = {
       val map = new ju.HashMap[String, String]()
-      val ptr: Ptr[CString] = unistd.environ
+      val entries = rawUnixEntries
       var i = 0
-      while (ptr(i) != null) {
-        val variable = fromCString(ptr(i))
-        val name = variable.takeWhile(_ != '=')
-        val value =
-          if (name.length < variable.length)
-            variable.substring(name.length + 1, variable.length)
-          else
-            ""
-        map.put(name, value)
+      while (i < entries.length) {
+        val entry = entries(i)
+        val eq = indexOfEq(entry)
+        val name = new String(entry, 0, eq, StandardCharsets.UTF_8)
+        map.putIfAbsent(name, decodeValue(entry, eq))
         i += 1
       }
       map
@@ -556,8 +673,7 @@ private object EnvVars {
         blockPtr += env.size + 1
         /// Some Windows internal variables start with =
         val eqIdx = env.indexOf('=', 1)
-        // Env variables in Windows are case insenstive - normalize them
-        val name = env.substring(0, eqIdx).toUpperCase()
+        val name = env.substring(0, eqIdx)
         val value = env.substring(eqIdx + 1)
         envsMap.put(name, value)
       }
@@ -569,5 +685,11 @@ private object EnvVars {
       if (isWindows) getEnvsWindows()
       else getEnvsUnix()
     }
+  }
+
+  lazy val envVarsByFoldedName: ju.Map[String, String] = {
+    val map = new ju.TreeMap[String, String](WindowsEnvNameOrder)
+    envVars.forEach((k, v) => map.putIfAbsent(k, v))
+    map
   }
 }

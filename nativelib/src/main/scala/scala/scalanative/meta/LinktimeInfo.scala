@@ -19,6 +19,10 @@ object LinktimeInfo {
   @resolvedAtLinktime
   def isLinux: Boolean = target.os == "linux"
 
+  /** Cosmopolitan libc (APE binary): POSIX API, the OS is known at runtime */
+  @resolvedAtLinktime
+  def isCosmopolitan: Boolean = target.os == "cosmo"
+
   @resolvedAtLinktime
   def isAndroid: Boolean = target.env == "android"
 
@@ -86,20 +90,31 @@ object LinktimeInfo {
   )
   def isWeakReferenceSupported: Boolean = resolved
 
+  /** See `GarbageCollectorConfig.metricsEnabled`. */
+  @resolvedAtLinktime("scala.scalanative.meta.linktimeinfo.isGCMetricsEnabled")
+  def isGCMetricsEnabled: Boolean = resolved
+
   /** `Continuations.multi` */
   @resolvedAtLinktime()
   def isMultiShotContinuationsSupported: Boolean =
-    (isLinux || isApple || isFreeBSD || isOpenBSD || isNetBSD) &&
+    ((isLinux || isApple || isFreeBSD || isOpenBSD || isNetBSD || isWindows) &&
       !is32BitPlatform &&
-      (target.arch == "x86_64" || target.arch == "aarch64")
+      (target.arch == "x86_64" || target.arch == "aarch64")) ||
+      isCosmopolitan // x86_64 and aarch64
 
   /** `Continuations` and `Continuations.single`. */
   @resolvedAtLinktime()
-  def isContinuationsSupported: Boolean =
-    (isLinux || isApple || isFreeBSD || isOpenBSD || isNetBSD) &&
-      (target.arch == "x86_64" || target.arch == "aarch64" ||
-      target.arch == "i386" || target.arch == "arm" ||
-      target.arch == "thumb" || target.arch == "riscv64")
+  def isContinuationsSupported: Boolean = {
+    (
+      (isLinux || isApple || isFreeBSD || isOpenBSD || isNetBSD) &&
+        (target.arch == "x86_64" || target.arch == "aarch64" ||
+        target.arch == "i386" || target.arch == "arm" ||
+        target.arch == "thumb" || target.arch == "riscv64")
+    ) || (
+      isWindows &&
+      (target.arch == "x86_64" || target.arch == "aarch64")
+    ) || isCosmopolitan // x86_64 and aarch64
+  }
 
   @resolvedAtLinktime()
   def isVirtualThreadsSupported: Boolean =
@@ -109,6 +124,14 @@ object LinktimeInfo {
     "scala.scalanative.meta.linktimeinfo.isMultithreadingEnabled"
   )
   def isMultithreadingEnabled: Boolean = resolved
+
+  /** Whether the header of an object is a single 64-bit word, with the class
+   *  and the lock state. Always false on 32-bit targets.
+   */
+  @resolvedAtLinktime(
+    "scala.scalanative.meta.linktimeinfo.isCompactObjectHeadersEnabled"
+  )
+  private[scalanative] def isCompactObjectHeadersEnabled: Boolean = resolved
 
   // Referenced in nscplugin and codegen
   @resolvedAtLinktime(

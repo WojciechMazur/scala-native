@@ -31,8 +31,17 @@ object Proxy {
     Intrinsics.castRawPtrToObject(GC.Boehm.weakRefGet(field))
   def GC_Boehm_weakRefClear(field: RawPtr): Unit = GC.Boehm.weakRefClear(field)
 
-  def disableGracefullShutdown(): Unit =
-    MainThreadShutdownContext.gracefully = false
+  def GC_WeakSlots_register(slots: RawPtr, count: RawSize): Boolean =
+    GC.WeakSlots.register(slots, count)
+  def GC_WeakSlots_unregister(slots: RawPtr): Unit =
+    GC.WeakSlots.unregister(slots)
+
+  def stringListSection(): RawPtr = StaticRoots.stringListSection()
+
+  def claimShutdownOnExit(): Unit = MainThreadShutdownContext.claimExit()
+  def claimShutdownOnSignal(): Boolean = MainThreadShutdownContext.claimSignal()
+  def shutdownHasStarted(): Boolean = MainThreadShutdownContext.hasStarted
+  def isSignalShutdown(): Boolean = !MainThreadShutdownContext.gracefully
 
   def stealWork(maxSteals: Int): Unit =
     concurrent.NativeExecutionContext.queueInternal.stealWork(maxSteals)

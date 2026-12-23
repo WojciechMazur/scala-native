@@ -60,14 +60,6 @@ static void Synchronizer_diagnoseStuckThreads(MutatorThread *self,
         "  - Deadlock with resource held by waiting thread");
 }
 
-#ifndef _WIN32
-/* Receiving and handling SIGINT/SIGTERM during GC would lead to deadlocks
-   It can happen when thread executing GC would be suspended by signal handler.
-   Function executing handler might allocate new objects using GC, but when
-   doing so it would be stopped in Synchronizer_yield */
-static sigset_t signalsBlockedDuringGC;
-#endif
-
 // Internal API used to implement threads execution yielding
 static void Synchronizer_SuspendThreads(void);
 static void Synchronizer_ResumeThreads(void);
@@ -115,26 +107,26 @@ static bool isTrapFault(const void *faultAddress, MutatorThread *self) {
 }
 
 #ifdef _WIN32
+// Vectored: runs before any frame-based handler, whatever the stack.
 static LONG WINAPI SafepointTrapHandler(EXCEPTION_POINTERS *ex) {
-    if (ex->ExceptionRecord->ExceptionFlags != 0) {
-        return EXCEPTION_CONTINUE_SEARCH;
+    EXCEPTION_RECORD *record = ex->ExceptionRecord;
+    if (record->ExceptionFlags == 0 &&
+        record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        isTrapFault((void *)(uintptr_t)record->ExceptionInformation[1],
+                    currentMutatorThread)) {
+        Synchronizer_yield();
+        return EXCEPTION_CONTINUE_EXECUTION;
     }
-    switch (ex->ExceptionRecord->ExceptionCode) {
-    case EXCEPTION_ACCESS_VIOLATION: {
-        void *faultAddress =
-            (void *)(uintptr_t)ex->ExceptionRecord->ExceptionInformation[1];
-        if (isTrapFault(faultAddress, currentMutatorThread)) {
-            Synchronizer_yield();
-            return EXCEPTION_CONTINUE_EXECUTION;
-        }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static LONG WINAPI UnhandledAccessViolationFilter(EXCEPTION_POINTERS *ex) {
+    if (ex->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
         GC_LOG_WARN("Caught exception code %p in GC exception handler",
                     (void *)(uintptr_t)ex->ExceptionRecord->ExceptionCode);
         StackTrace_PrintStackTrace();
-        return EXCEPTION_CONTINUE_SEARCH;
     }
-    default:
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 #else
 static struct sigaction previousSigsegvHandler = {};
@@ -215,8 +207,11 @@ static void SafepointTrapHandler(int signal, siginfo_t *siginfo, void *uap) {
 
 static void SetupYieldPointTrapHandler(void) {
 #ifdef _WIN32
-    // Call it as first exception handler
-    SetUnhandledExceptionFilter(&SafepointTrapHandler);
+    if (AddVectoredExceptionHandler(1, &SafepointTrapHandler) == NULL) {
+        GC_LOG_ERROR("Cannot setup safepoint synchronization handler");
+        exit(GetLastError());
+    }
+    SetUnhandledExceptionFilter(&UnhandledAccessViolationFilter);
 #else
     struct sigaction sa;
     memset(&sa, 0, sizeof(struct sigaction));
@@ -444,9 +439,6 @@ void Synchronizer_init(void) {
         exit(1);
     }
 #else
-    sigemptyset(&signalsBlockedDuringGC);
-    sigaddset(&signalsBlockedDuringGC, SIGINT);
-    sigaddset(&signalsBlockedDuringGC, SIGTERM);
     if (pthread_mutex_init(&threadSuspension.lock, NULL) != 0 ||
         pthread_cond_init(&threadSuspension.resume, NULL) != 0) {
         GC_LOG_ERROR("Failed to setup synchronizer lock: %s", strerror(errno));
@@ -520,9 +512,6 @@ static bool Synchronizer_acquireGeneration(atomic_uint_fast64_t *completed,
         return false;
     }
     Synchronizer_awaitLifecycleWaiters();
-#ifndef _WIN32
-    sigprocmask(SIG_BLOCK, &signalsBlockedDuringGC, NULL);
-#endif
 
     // Don't allow for registration of any new threads
     MutatorThreads_lockRead();
@@ -615,9 +604,6 @@ void Synchronizer_release(void) {
                               GC_MutatorThreadState_Managed);
     MutatorThreads_unlockRead();
     mutex_unlock(&synchronizerLock);
-#ifndef _WIN32
-    sigprocmask(SIG_UNBLOCK, &signalsBlockedDuringGC, NULL);
-#endif
 }
 
 #endif

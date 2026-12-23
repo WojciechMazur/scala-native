@@ -285,6 +285,7 @@ object NativeConfigJsonFormats {
       final val MaxCallerSize = "maxCallerSize"
       final val MaxCalleeSize = "maxCalleeSize"
       final val SmallFunctionSize = "smallFunctionSize"
+      final val StackAllocateLambdas = "stackAllocateLambdas"
     }
 
     def write[J](obj: OptimizerConfig, builder: Builder[J]): Unit = {
@@ -293,6 +294,7 @@ object NativeConfigJsonFormats {
       builder.addField(Field.MaxCallerSize, obj.maxCallerSize)
       builder.addField(Field.MaxCalleeSize, obj.maxCalleeSize)
       builder.addField(Field.SmallFunctionSize, obj.smallFunctionSize)
+      builder.addField(Field.StackAllocateLambdas, obj.stackAllocateLambdas)
       builder.endObject()
     }
 
@@ -305,6 +307,11 @@ object NativeConfigJsonFormats {
           .withMaxCallerSize(unbuilder.readField[Int](Field.MaxCallerSize))
           .withMaxCalleeSize(unbuilder.readField[Int](Field.MaxCalleeSize))
           .withSmallFunctionSize(unbuilder.readField[Int](Field.SmallFunctionSize))
+          .withStackAllocateLambdas(
+            unbuilder
+              .readField[Option[Boolean]](Field.StackAllocateLambdas)
+              .getOrElse(OptimizerConfig.empty.stackAllocateLambdas)
+          )
       finally unbuilder.endObject()
     }
   }
@@ -390,6 +397,7 @@ object NativeConfigJsonFormats {
       final val LogFile = "logFile"
       final val StatsFile = "statsFile"
       final val StatsEnabled = "statsEnabled"
+      final val MetricsEnabled = "metricsEnabled"
       final val TrapBasedYieldPoints = "trapBasedYieldPoints"
     }
 
@@ -408,6 +416,7 @@ object NativeConfigJsonFormats {
       builder.addField(Field.LogFile, obj.logFile.map(_.toString))
       builder.addField(Field.StatsFile, obj.statsFile.map(_.toString))
       builder.addField(Field.StatsEnabled, obj.statsEnabled)
+      builder.addField(Field.MetricsEnabled, obj.metricsEnabled)
       builder.addField(Field.TrapBasedYieldPoints, obj.trapBasedYieldPoints)
       builder.endObject()
     }
@@ -433,6 +442,7 @@ object NativeConfigJsonFormats {
           field[String](Field.LogFile)((c, v) => c.withLogFile(Paths.get(v))),
           field[String](Field.StatsFile)((c, v) => c.withStatsFile(Paths.get(v))),
           field[Boolean](Field.StatsEnabled)(_.withStatsEnabled(_)),
+          field[Boolean](Field.MetricsEnabled)(_.withMetricsEnabled(_)),
           field[Boolean](Field.TrapBasedYieldPoints)(_.withTrapBasedYieldPoints(_))
         ).foldLeft(GarbageCollectorConfig.default)((config, update) => update(config))
       } finally unbuilder.endObject()

@@ -130,9 +130,61 @@ bool scalanative_little_endian() {
     return (bool)(*(char *)&n);
 }
 
+#ifdef _WIN32
+typedef LONG(WINAPI *RtlGetVersionFn)(OSVERSIONINFOEXW *);
+
+static const char *windows_os_name(const OSVERSIONINFOEXW *v) {
+    bool server = v->wProductType != VER_NT_WORKSTATION;
+    DWORD major = v->dwMajorVersion, minor = v->dwMinorVersion;
+    DWORD build = v->dwBuildNumber;
+    if (major == 10 && minor == 0) {
+        if (!server)
+            return build >= 22000 ? "Windows 11" : "Windows 10";
+        if (build >= 26100)
+            return "Windows Server 2025";
+        if (build >= 20348)
+            return "Windows Server 2022";
+        if (build >= 17763)
+            return "Windows Server 2019";
+        return "Windows Server 2016";
+    }
+    if (major == 6) {
+        switch (minor) {
+        case 3:
+            return server ? "Windows Server 2012 R2" : "Windows 8.1";
+        case 2:
+            return server ? "Windows Server 2012" : "Windows 8";
+        case 1:
+            return server ? "Windows Server 2008 R2" : "Windows 7";
+        case 0:
+            return server ? "Windows Server 2008" : "Windows Vista";
+        }
+    }
+    return "Windows (unknown)";
+}
+
+static void windows_os_props(void (*add_prop)(const char *, const char *)) {
+    OSVERSIONINFOEXW info = {0};
+    info.dwOSVersionInfoSize = sizeof(info);
+    // GetVersionEx reports at most the version in the application manifest
+    RtlGetVersionFn rtlGetVersion = (RtlGetVersionFn)(void *)GetProcAddress(
+        GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+    if (rtlGetVersion == NULL || rtlGetVersion(&info) != 0) {
+        add_prop("os.name", "Windows (unknown)");
+        return;
+    }
+    char version[32];
+    snprintf(version, sizeof(version), "%lu.%lu",
+             (unsigned long)info.dwMajorVersion,
+             (unsigned long)info.dwMinorVersion);
+    add_prop("os.name", windows_os_name(&info));
+    add_prop("os.version", version);
+}
+#endif
+
 void scalanative_set_os_props(void (*add_prop)(const char *, const char *)) {
 #ifdef _WIN32
-    add_prop("os.name", "Windows (Unknown version)");
+    windows_os_props(add_prop);
 #elif defined(__APPLE__)
 #if TARGET_OS_OSX
     add_prop("os.name", "Mac OS X");
@@ -158,18 +210,24 @@ void scalanative_set_os_props(void (*add_prop)(const char *, const char *)) {
 #else
     struct utsname name;
     if (uname(&name) == 0) {
-        add_prop("os.name", name.sysname);
+#if defined(__COSMOPOLITAN__)
+        // as on JVM, the same binary also runs on macOS
+        if (strcmp("Darwin", name.sysname) == 0)
+            add_prop("os.name", "Mac OS X");
+        else
+#endif
+            add_prop("os.name", name.sysname);
         add_prop("os.version", name.release);
     }
 #endif
 
     char *arch = "unknown";
 #ifdef _WIN32
-#if defined(_M_AMD64)
+#if defined(_M_AMD64) || defined(__x86_64__)
     arch = "amd64";
-#elif defined(_X86_)
+#elif defined(_M_IX86) || defined(__i386__)
     arch = "x86";
-#elif defined(_M_ARM64)
+#elif defined(_M_ARM64) || defined(__aarch64__)
     arch = "aarch64";
 #endif // Windows
 
@@ -185,7 +243,13 @@ void scalanative_set_os_props(void (*add_prop)(const char *, const char *)) {
         }
 #endif
 // On all platforms except MacOSX replace x86_64 with amd64
-#ifndef __APPLE__
+#if defined(__COSMOPOLITAN__)
+        // the same binary also runs on macOS
+        if (strcmp("x86_64", arch) == 0 &&
+            strcmp("Darwin", buffer.sysname) != 0) {
+            arch = "amd64";
+        }
+#elif !defined(__APPLE__)
         if (strcmp("x86_64", arch) == 0) {
             arch = "amd64";
         }
@@ -220,4 +284,52 @@ size_t scalanative_page_size() {
         }
     }
     return pageSize;
+}
+
+#if defined(__COSMOPOLITAN__)
+#include <cosmo.h>
+#include <libc/runtime/symbols.internal.h>
+#include <limits.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include <unistd.h>
+// The DWARF of an APE binary is kept beside it, in a per-architecture ELF:
+// foo.com.dbg (or foo.dbg) for x86_64 and foo.aarch64.elf for aarch64.
+// FindDebugBinary() falls back to the APE itself, which has no DWARF.
+const char *scalanative_platform_debug_binary() {
+    static char path[PATH_MAX];
+    const char *exe = GetProgramExecutableName();
+    if (exe != NULL) {
+        size_t len = strlen(exe);
+        // foo.com or foo.exe (renamed to run on Windows) share foo's sidecars
+        if (len > 4 && (strcasecmp(exe + len - 4, ".com") == 0 ||
+                        strcasecmp(exe + len - 4, ".exe") == 0))
+            len -= 4;
+#if defined(__aarch64__)
+        const char *suffixes[] = {".aarch64.elf"};
+#else
+        const char *suffixes[] = {".com.dbg", ".dbg"};
+#endif
+        for (size_t i = 0; i < sizeof(suffixes) / sizeof(*suffixes); i++) {
+            int n = snprintf(path, sizeof(path), "%.*s%s", (int)len, exe,
+                             suffixes[i]);
+            if (n > 0 && n < (int)sizeof(path) && access(path, R_OK) == 0)
+                return path;
+        }
+    }
+    return FindDebugBinary();
+}
+#else
+const char *scalanative_platform_debug_binary() { return NULL; }
+#endif
+
+// Cosmopolitan binaries share one LLVM IR between x86_64 and aarch64, while
+// the C sources are compiled for each: tells the running architecture.
+bool scalanative_platform_is_aarch64() {
+#if defined(__aarch64__)
+    return true;
+#else
+    return false;
+#endif
 }

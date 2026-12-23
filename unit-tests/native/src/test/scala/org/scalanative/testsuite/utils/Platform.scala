@@ -36,13 +36,22 @@ object Platform {
 
   private val osNameProp = System.getProperty("os.name")
 
+  // Cosmopolitan libc (APE binaries), whichever OS runs the binary
+  final val isCosmopolitan = scala.scalanative.meta.LinktimeInfo.isCosmopolitan
+  private def runsCosmopolitanOn(os: String): Boolean =
+    isCosmopolitan && osNameProp == os
+
   final val isFreeBSD = runtime.Platform.isFreeBSD()
   final val isOpenBSD = runtime.Platform.isOpenBSD()
   final val isNetBSD = runtime.Platform.isNetBSD()
-  final val isLinux = runtime.Platform.isLinux()
-  final val isMacOs = runtime.Platform.isMac()
+  final val isLinux =
+    runtime.Platform.isLinux() || runsCosmopolitanOn("Linux")
+  final val isAndroid = scala.scalanative.meta.LinktimeInfo.isAndroid
+  final val isMacOs =
+    runtime.Platform.isMac() || runsCosmopolitanOn("Mac OS X")
   // Any of Apple platforms, isMacOs is true only for macOS
-  final val isApple = runtime.Platform.isApple()
+  final val isApple =
+    runtime.Platform.isApple() || runsCosmopolitanOn("Mac OS X")
   // iOS, tvOS, watchOS, visionOS: sandboxed, with a reduced C library
   final val isAppleEmbedded = isApple && !isMacOs
   final val isAppleSimulator =
@@ -112,4 +121,36 @@ object Platform {
 
   final val isWeakReferenceSupported =
     scala.scalanative.meta.LinktimeInfo.isWeakReferenceSupported
+
+  // Scala Native has no settable default locale.
+  def withDefaultLocale[T](languageTag: String)(body: => T): T = body
+
+  /** Zeroes the stack below the caller, so that stale slots there do not keep
+   *  objects reachable for the conservative GC.
+   */
+  @noinline def clobberStack(): Unit = {
+    import scala.scalanative.unsafe._
+    import scala.scalanative.unsigned._
+    val size = 64 * 1024
+    val buf = stackalloc[Byte](size)
+    scala.scalanative.libc.string.memset(buf, 0, size.toCSize)
+    keep(buf)
+  }
+
+  /** Runs `body` below a padded frame. `clobberStack` does not clear the top of
+   *  its own frame, so stale slots `body` leaves right below the caller can
+   *  outlive it there, inside slots that later calls leave uninitialized. Under
+   *  the padding they lie in the range `clobberStack` clears.
+   */
+  @noinline def belowStackPadding[T](body: => T): T = {
+    import scala.scalanative.unsafe._
+    val pad = stackalloc[Byte](4096)
+    val result = body
+    keep(pad)
+    result
+  }
+
+  // Keeps the stores above
+  @noinline private def keep(buf: scala.scalanative.unsafe.Ptr[Byte]): Unit =
+    if (buf(0) != 0) throw new IllegalStateException
 }

@@ -133,8 +133,13 @@ private[java] class PosixThread(
     val schedParam = stackalloc[sched_param]()
     val policy = stackalloc[CInt]()
     if (0 == pthread_getschedparam(handle, policy, schedParam)) {
-      schedParam.priority = priorityMapping(priority, !policy)
-      pthread_setschedparam(handle, !policy, schedParam)
+      val mapped = priorityMapping(priority, !policy)
+      // Priorities are hints: skip them when the OS reports no range for the
+      // policy, e.g. Cosmopolitan on macOS
+      if (mapped != UnsupportedPriority) {
+        schedParam.priority = mapped
+        pthread_setschedparam(handle, !policy, schedParam)
+      }
     }
   }
 
@@ -164,24 +169,26 @@ private[java] class PosixThread(
     if (thread.isInterrupted()) return
     // Don't wait at all
     if (time < 0 || (isAbsolute && time == 0)) return
-    val absTime = stackalloc[timespec]()
+    // Raw: a Ptr argument would be boxed
+    val absTime = Intrinsics.stackalloc[timespec]()
     if (time > 0) toAbsoluteTime(absTime, time, isAbsolute)
     val parkedState =
       if (time == 0) State.ParkedWaiting
       else State.ParkedWaitingTimed
     // Compensation may call unpark on this thread, so run it outside `lock`.
-    // State wrappers can allocate closures and box their results as well.
-    withCarrierCompensation[Unit] {
-      withState[Unit](parkedState) {
-        parkLocked(time, isAbsolute, absTime)
-      }
+    val compensation = beginCarrierCompensation()
+    val previousState = beginState(parkedState)
+    try parkLocked(time, isAbsolute, absTime)
+    finally {
+      endState(previousState)
+      endCarrierCompensation(compensation)
     }
   }
 
   private def parkLocked(
       time: Long,
       isAbsolute: Boolean,
-      absTime: Ptr[timespec]
+      absTime: RawPtr
   ): Unit = {
     val relative = time == 0 || !isAbsolute
     val index =
@@ -193,6 +200,8 @@ private[java] class PosixThread(
     var previousCondition = ConditionUnset
     var waitStatus = 0
     var unlockStatus = 0
+    // A box in unoptimized builds, made before the mutex is taken
+    val deadline = fromRawPtr[timespec](absTime)
 
     // Interference with ongoing unpark
     if (pthread_mutex_trylock(lock) != 0) return
@@ -210,7 +219,7 @@ private[java] class PosixThread(
           if (time == 0)
             waitStatus = pthread_cond_wait(waitCondition, lock)
           else
-            waitStatus = pthread_cond_timedwait(waitCondition, lock, absTime)
+            waitStatus = pthread_cond_timedwait(waitCondition, lock, deadline)
           conditionIdx = ConditionUnset
           counter = 0
         }
@@ -330,7 +339,7 @@ private[java] class PosixThread(
     }
 
     val requestedTime = stackalloc[timespec]()
-    fillTimespec(requestedTime, millis, nanos)
+    fillTimespec(toRawPtr(requestedTime), millis, nanos)
 
     withState(State.ParkedWaitingTimed)(doSleep(requestedTime))
   }
@@ -358,6 +367,8 @@ private[java] class PosixThread(
     fromRawPtr(classFieldRawPtr(this, "unparkGuard"))
   )
 
+  private final val UnsupportedPriority = Int.MinValue
+
   @inline private def priorityMapping(
       threadPriority: Int,
       schedulerPolicy: CInt
@@ -374,7 +385,7 @@ private[java] class PosixThread(
     errno = 0
     val minPriority = sched_get_priority_min(schedulerPolicy)
     val maxPriority = sched_get_priority_max(schedulerPolicy)
-    assert(errno == 0, "Failed to resolve priority range")
+    if (errno != 0) return UnsupportedPriority
 
     val priorityRange = maxPriority - minPriority
     val javaPriorityRange = Thread.MAX_PRIORITY - Thread.MIN_PRIORITY
@@ -397,12 +408,11 @@ private[java] class PosixThread(
     Intrinsics.elemRawPtr(ts, Intrinsics.sizeOf[CLong])
 
   private def storeTimespec(
-      timespec: Ptr[timespec],
+      ts: RawPtr,
       seconds: Long,
       nanos: Long // pre-condition: in range [0, 2 * NanosInSecond)
   ) = {
     val carry = if (nanos >= NanosInSecond) 1L else 0L
-    val ts = toRawPtr(timespec)
     Intrinsics.storeRawSize(ts, Intrinsics.castLongToRawSize(seconds + carry))
     Intrinsics.storeRawSize(
       nanosField(ts),
@@ -411,17 +421,17 @@ private[java] class PosixThread(
   }
 
   private def fillTimespec(
-      timespec: Ptr[timespec],
+      ts: RawPtr,
       millis: Long, // Only two callers; each guarantees >= 0
       nanos: Long // pre-condition: in range [0, NanosInSecond)
   ) = storeTimespec(
-    timespec,
+    ts,
     millis / MillisInSecond,
     (millis % MillisInSecond) * NanosInMillisecond + nanos
   )
 
   private def calculateRelativeTime(
-      abstime: Ptr[timespec],
+      abstime: RawPtr,
       timeout: Long // nanos, full Long range, caller checked >= 0
   ) = {
 
@@ -430,15 +440,14 @@ private[java] class PosixThread(
     val clock =
       if (!PosixThread.usesClockMonotonicCondAttr) CLOCK_REALTIME
       else CLOCK_MONOTONIC
-    val now = stackalloc[timespec]()
+    val nowRaw = Intrinsics.stackalloc[timespec]()
 
-    clock_gettime(clock, now)
+    clock_gettime(clock, fromRawPtr(nowRaw))
 
     /* tv_sec may overflow and saturate given sufficient nanos and
      * 292,277,266,000 years or so from now.
      */
 
-    val nowRaw = toRawPtr(now)
     val totalSeconds =
       Intrinsics.castRawSizeToLong(Intrinsics.loadRawSize(nowRaw)) + seconds
     val nowNanos =
@@ -453,7 +462,7 @@ private[java] class PosixThread(
   }
 
   private def toAbsoluteTime(
-      abstime: Ptr[timespec],
+      abstime: RawPtr,
       timeout: Long, // if isAbsolute millis else nanos. Caller checked >= 0.
       isAbsolute: Boolean
   ) = {

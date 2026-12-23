@@ -4,8 +4,15 @@
 #else // Unix
 #include <pthread.h>
 #include <sys/resource.h>
+#include <unistd.h>
 #ifdef __FreeBSD__
 #include <pthread_np.h>
+#endif
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
+#ifdef __NetBSD__
+#include <lwp.h>
 #endif
 #endif // Unix
 
@@ -22,14 +29,43 @@
 SN_ThreadLocal JavaThread currentThread = NULL;
 SN_ThreadLocal NativeThread currentNativeThread = NULL;
 SN_ThreadLocal ThreadInfo currentThreadInfo = {0};
+/* The monitor.LockStack of `currentThread`: a cache, resolved again by the
+ * next monitor operation after each change of the current thread. */
+SN_ThreadLocal void *currentLockStack = NULL;
 
 void scalanative_assignCurrentThread(JavaThread thread,
                                      NativeThread nativeThread) {
     currentThread = thread;
     currentNativeThread = nativeThread;
+    currentLockStack = NULL;
+}
+
+void *scalanative_currentLockStack() { return currentLockStack; }
+void scalanative_setCurrentLockStack(void *lockStack) {
+    currentLockStack = lockStack;
 }
 
 JavaThread scalanative_currentThread() { return currentThread; }
+
+uint64_t scalanative_currentOSThreadId(void) {
+#if defined(_WIN32)
+    return (uint64_t)GetCurrentThreadId();
+#elif defined(__APPLE__)
+    uint64_t id = 0;
+    pthread_threadid_np(NULL, &id);
+    return id;
+#elif defined(__linux__)
+    return (uint64_t)syscall(SYS_gettid);
+#elif defined(__FreeBSD__)
+    return (uint64_t)pthread_getthreadid_np();
+#elif defined(__NetBSD__)
+    return (uint64_t)_lwp_self();
+#elif defined(__OpenBSD__)
+    return (uint64_t)getthrid();
+#else
+    return 0;
+#endif
+}
 NativeThread scalanative_currentNativeThread() { return currentNativeThread; }
 ThreadInfo *scalanative_currentThreadInfo() { return &currentThreadInfo; }
 
@@ -160,14 +196,21 @@ fallback:;
         }
     }
     fclose(maps);
-#elif defined(__FreeBSD__) || defined(__NetBSD__)
+#elif defined(__FreeBSD__) || defined(__NetBSD__) || defined(__COSMOPOLITAN__)
     pthread_attr_t attr;
+#if defined(__COSMOPOLITAN__)
+    // Cosmopolitan reports the stack of every thread, the main one included,
+    // on each OS it runs on
+    if (pthread_getattr_np(pthread_self(), &attr) != 0)
+        return false;
+#else
     if (pthread_attr_init(&attr) != 0)
         return false;
     if (pthread_attr_get_np(pthread_self(), &attr) != 0) {
         pthread_attr_destroy(&attr);
         return false;
     }
+#endif
     void *stackTop;
     size_t stackSize;
     int status = pthread_attr_getstack(&attr, &stackTop, &stackSize);

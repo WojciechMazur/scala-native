@@ -329,10 +329,20 @@ object Val {
    */
   final case class ByteString(bytes: Array[scala.Byte]) extends Val {
     def byteCount: scala.Int = bytes.length + 1
+
+    // By content, so that equal literals share one constant
+    override def equals(that: Any): scala.Boolean = that match {
+      case that: ByteString => java.util.Arrays.equals(bytes, that.bytes)
+      case _                => false
+    }
+    override def hashCode(): scala.Int = java.util.Arrays.hashCode(bytes)
   }
 
   /** A local SSA variable. */
-  final case class Local(id: nir.Local, valty: nir.Type) extends Val
+  final case class Local(id: nir.Local, valty: nir.Type) extends Val {
+    override def hashCode: scala.Int =
+      LocalHash(LocalHash.LocalPrefix, id, valty)
+  }
 
   /** A reference to a global variable, constant, or method. */
   final case class Global(name: nir.Global, valty: nir.Type) extends Val
@@ -372,8 +382,7 @@ object Val {
    *  Note that, althrough they are currently emitted as global variables,
    *  instances of this type could be constants. However, when we added
    *  multithreading and object monitors, we needed to edit one of its fields
-   *  (specifically, `lockWord`), which contains an `ObjectMonitor` or a bit set
-   *  of lock word.
+   *  (specifically, `lockWord`), which contains the state of its lock.
    */
   final case class ClassOf(name: nir.Global.Top) extends Val
 

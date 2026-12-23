@@ -211,7 +211,9 @@ static bool inStackGuard(ThreadInfo *info, void *addr) {
 }
 
 #if defined(__COSMOPOLITAN__)
+#define _COSMO_SOURCE // for IsWindows
 #include <libc/dce.h>
+#undef _COSMO_SOURCE
 int sys_mprotect(void *addr, uint64_t size, int prot);
 #endif
 static int setGuardProtection(int prot) {

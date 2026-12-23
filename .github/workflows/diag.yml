@@ -14,8 +14,7 @@ jobs:
           sudo sh -c "echo ':APE:M::MZqFpD::/usr/bin/ape:' > /proc/sys/fs/binfmt_misc/register"
           sudo sh -c "echo ':APE-jart:M::jartsr::/usr/bin/ape:' > /proc/sys/fs/binfmt_misc/register"
           mkdir out
-          cc/bin/cosmocc -O2 -o out/cs cs.c
-          cc/bin/cosmocc -O2 -Wl,--wrap=ulock_wait -o out/csw cs.c wrap.c
+          cc/bin/cosmocc -D_GNU_SOURCE -o out/ck ck.c
       - uses: actions/upload-artifact@v7
         with: { name: c, path: out }
   run:
@@ -25,15 +24,4 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with: { name: c, path: c }
-      - uses: actions/download-artifact@v8
-        with: { name: cosmopolitan-smoke, path: s, run-id: 51228249062, github-token: "${{ github.token }}" }
-      - run: |
-          chmod +x c/* s/smoke; sysctl -n hw.ncpu
-          for b in cs csw; do for m in "m" "m s"; do echo "== $b $m"; (sh ./c/$b $m & p=$!; sleep 15; kill -9 $p 2>/dev/null) || true; done; done
-          cd s
-          for i in 1 2 3 4; do
-            echo "== smoke $i"; sh ./smoke x86_64 > o$i.log 2>&1 & sleep 25
-            tail -3 o$i.log
-            p=$(pgrep -f 'ape-1.10.*smoke' | head -1)
-            if [ -n "$p" ]; then echo "HUNG $p"; ps -M $p | head -30; sudo sample $p 2 -file $PWD/s$i.txt >/dev/null 2>&1; sed -n '/Call graph/,/Total number/p' s$i.txt | head -400; kill -9 $p; fi
-          done
+      - run: chmod +x c/*; sh ./c/ck

@@ -1,0 +1,37 @@
+name: NetBSD process probe
+on:
+  push:
+    branches: ["probe/netbsd-*"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-utils qemu-system-x86 ovmf
+      - uses: vmactions/netbsd-vm@v1
+        with:
+          sync: scp
+          release: "10.1"
+          usesh: true
+          mem: 12288
+          disable-cache: true
+          prepare: |
+            export PATH="/usr/pkg/bin:/usr/pkg/sbin:$PATH"
+            for mirror in https://cdn.NetBSD.org http://ftp.fr.NetBSD.org; do
+              export PKG_PATH="$mirror/pub/pkgsrc/packages/NetBSD/x86_64/10.0_2026Q3/All"
+              /usr/sbin/pkg_add openjdk21 && break
+            done
+          run: |
+            set -eu
+            uname -a
+            cc -O1 -DSCALANATIVE_COMPILE_ALWAYS -o probe probe.c -lpthread
+            ./probe
+            export PATH="/usr/pkg/java/openjdk21/bin:$PATH"
+            java -version
+            javac Probe.java
+            java Probe

@@ -160,7 +160,7 @@ private[scalanative] object UnitCompile {
       manifest
     }
   }
-  final val FormatVersion = 16
+  final val FormatVersion = 17
 
   /** Compiles the library units of `partition`, dependencies first, as stored
    *  actions. Returns them by index in the partition, library units only.

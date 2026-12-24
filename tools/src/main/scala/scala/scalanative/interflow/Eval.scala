@@ -445,7 +445,8 @@ private[interflow] trait Eval { self: Interflow =>
         }
 
         if (openWorld) {
-          targets.foreach(visitRoot)
+          // Several targets were visited above
+          if (targets.size == 1) targets.foreach(visitRoot)
           delay(nir.Op.Method(materialize(obj), sig))
         } else if (targets.size == 0) {
           emit(nir.Op.Method(materialize(obj), sig))

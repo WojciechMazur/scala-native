@@ -187,7 +187,25 @@ static void scalanative_terminate_handler() {
     std::abort();
 }
 
+#if defined(_MSC_VER) && defined(_WIN64) &&                                    \
+    !defined(SCALANATIVE_WINDOWS_CXX_EH)
+// See eh_windows.cpp
+void scalanative_landInFirstHandler(void *exception);
+void *scalanative_ExceptionWrapper_release(void *wrapper) {
+    auto *exception = static_cast<scalanative::ExceptionWrapper *>(wrapper);
+    // Managed again before the exception loses its root
+    scalanative_externalGC_admit();
+    void *obj = exception->obj;
+    exception->~ExceptionWrapper();
+    return obj;
+}
+void scalanative_throw(void *obj) {
+    scalanative_landInFirstHandler(obj);
+    throw scalanative::ExceptionWrapper(obj);
+}
+#else
 void scalanative_throw(void *obj) { throw scalanative::ExceptionWrapper(obj); }
+#endif
 [[noreturn]] void
 scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
                                     void *obj) {

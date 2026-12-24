@@ -413,7 +413,7 @@ private[scalanative] object NativeLib {
     val source = nativelib.src
     def unpack(): Unit = {
       IO.deleteRecursive(target)
-      IO.unzip(source, target)
+      IO.unzip(source, target, directory = nativeCodeDir)
     }
 
     if (Platform.isJVM) {

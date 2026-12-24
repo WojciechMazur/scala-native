@@ -70,7 +70,7 @@ private[scalanative] final case class LibraryIndex(
  */
 private[scalanative] object Library {
   final val Magic = 0x534e4c00 // "SNL\0"
-  final val FormatVersion = 1
+  final val FormatVersion = 2
   private final val HeaderSize = 5 * 4
 
   final case class ClassFile(index: ClassIndex, bytes: Array[Byte])

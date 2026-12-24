@@ -196,7 +196,7 @@ private[linker] trait LinktimeIntrinsicCallsResolver { self: Reach =>
         service -> providers.map(_._2).toSeq
     }.toMap
   )
-  private val serviceProviderLoaders = mutable.Map.empty[Global.Top, Val.Global]
+  private val serviceProviderLoaders = mutable.Map.empty[(Global.Top, Global.Top), Val.Global]
 
   def resolveIntrinsicsCalls(defn: Defn.Define): Seq[Inst] = {
     val insts = defn.insts
@@ -205,14 +205,14 @@ private[linker] trait LinktimeIntrinsicCallsResolver { self: Reach =>
     implicit val buffer: InstructionBuilder = new InstructionBuilder()
     insts.foreach {
       case inst @ ServiceLoaderLoadCall(cls) =>
-        onServiceLoaderLoad(inst, cls)
+        onServiceLoaderLoad(inst, cls, caller = defn.name.top)
       case inst =>
         buffer += inst
     }
     buffer.toSeq
   }
 
-  private def onServiceLoaderLoad(inst: Inst, cls: Val.ClassOf)(implicit
+  private def onServiceLoaderLoad(inst: Inst, cls: Val.ClassOf, caller: Global.Top)(implicit
       fresh: Fresh,
       buf: InstructionBuilder
   ): Unit = {
@@ -234,7 +234,10 @@ private[linker] trait LinktimeIntrinsicCallsResolver { self: Reach =>
               .flatMap(_.find(_ == serviceProviderName))
               .isDefined
           val status =
-            if (!exists) ServiceProviderStatus.NotFoundOnClasspath
+            // A library calling an enabled provider it does not depend on: the
+            // call refers to a missing class and is left out of the library
+            if (allowUnavailable && shouldLoad) ServiceProviderStatus.Loaded
+            else if (!exists) ServiceProviderStatus.NotFoundOnClasspath
             else if (shouldLoad) ServiceProviderStatus.Loaded
             else ServiceProviderStatus.Available
           FoundServiceProvider(serviceProviderName, status)
@@ -242,14 +245,19 @@ private[linker] trait LinktimeIntrinsicCallsResolver { self: Reach =>
       )
     }
 
+    // Granular builds: generated with the library calling the service
+    val loaderOwner =
+      if (config.compilerConfig.useGranularBuild) caller
+      else cls.name
+
     def serviceProviderLoader(providerCls: Global.Top): Val.Global = serviceProviderLoaders
       .getOrElseUpdate(
-        providerCls, {
+        (loaderOwner, providerCls), {
           val providerClsRef = Type.Ref(providerCls)
           val loadProviderLambda = {
             new Defn.Define(
               attrs = Attrs.None,
-              name = cls.name.member(Sig.Generated(s"loadProvider_${providerCls.id}")),
+              name = loaderOwner.member(Sig.Generated(s"loadProvider_${providerCls.id}")),
               ty = Type.Function(Nil, providerClsRef),
               insts = {
                 // A new definition, the lexical scopes of the call site do not exist here

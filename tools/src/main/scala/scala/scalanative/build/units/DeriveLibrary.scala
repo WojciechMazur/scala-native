@@ -113,8 +113,8 @@ private[scalanative] object DeriveLibrary {
 
   /** The digest of what code outside a class may depend on: its declarations
    *  with their attributes, the order of its fields, which decides their
-   *  layout, and the bodies of methods inlined across libraries. Body edits of
-   *  other methods and moved lines leave it unchanged.
+   *  layout, and the bodies that `ClassLoader.needsBody`. Body edits of other
+   *  methods and moved lines leave it unchanged.
    */
   def abi(defns: Seq[nir.Defn]): Digest = {
     // Fields are laid out in declaration order, see codegen.FieldLayout
@@ -123,8 +123,7 @@ private[scalanative] object DeriveLibrary {
       .zipWithIndex
       .toMap
     val shown = defns.map {
-      case defn: nir.Defn.Define
-          if defn.attrs.inlineHint == nir.Attr.AlwaysInline =>
+      case defn: nir.Defn.Define if linker.ClassLoader.needsBody(defn) =>
         defn.show
       case defn: nir.Defn.Define =>
         nir.Defn.Declare(defn.attrs, defn.name, defn.ty)(defn.pos).show

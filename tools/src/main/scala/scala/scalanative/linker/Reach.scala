@@ -15,7 +15,7 @@ private[linker] class Reach(
     protected val config: build.Config,
     entries: Seq[nir.Global],
     protected val loader: ClassLoader,
-    allowUnavailable: Boolean = false
+    protected val allowUnavailable: Boolean = false
 ) extends LinktimeValueResolver
     with LinktimeIntrinsicCallsResolver {
   import Reach._
@@ -169,7 +169,9 @@ private[linker] class Reach(
     // responds and defaultResponds of every class.
     // Optimizer and codegen may never increase reachability
     // past what's known now, so it's safe to do this.
-    infos.foreach {
+    // Classes of libraries keep them: dependants may call methods inherited
+    // from a dependency that the library itself never calls.
+    if (!allowUnavailable) infos.foreach {
       case (_, cls: Class) =>
         val responds = cls.responds.toArray
         responds.foreach {
@@ -245,7 +247,13 @@ private[linker] class Reach(
         case _                           => None
       }
     implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
-    if (nir.Type.isSyntheticArrayClass(name)) {
+    // Libraries may mention arrays of classes missing from the classpath
+    def isMissingElement = allowUnavailable && {
+      val elem = nir.Type.fromArrayClass(name).get
+      defnOf(nir.Type.classOfClassName(elem)).isEmpty
+    }
+    if (nir.Type.isSyntheticArrayClass(name) && isMissingElement) None
+    else if (nir.Type.isSyntheticArrayClass(name)) {
       val elem = nir.Type.classOfClassName(nir.Type.fromArrayClass(name).get)
       val (parent, skippedTraits) = parentOf(elem) match {
         case Some(nir.Rt.GenericArray.name) =>
@@ -1092,6 +1100,7 @@ private[linker] class Reach(
               cls.lambdaDescriptor = Some(desc)
               cls.lambdaImpl = Some(implName)
               reachAllocation(cls)
+              reachLambdaMethods(desc, name)
             }
             true
         }
@@ -1110,9 +1119,18 @@ private[linker] class Reach(
       cls.lambdaDescriptor = Some(desc)
       reachGlobal(desc.implField)
       reachAllocation(cls)
+      reachLambdaMethods(desc, name)
     }
     false
   }
+
+  // Dependencies and dependants of a library may call any method of its lambda
+  private def reachLambdaMethods(
+      desc: nir.LambdaDescriptor,
+      cls: nir.Global.Top
+  )(implicit srcPosition: nir.SourcePosition): Unit =
+    if (allowUnavailable)
+      (desc.sam +: desc.bridges).foreach(sig => reachGlobal(cls.member(sig)))
 
   /** The synthesized class of a lambda is emitted with the code of its owner */
   private def positionOfOwner(desc: nir.LambdaDescriptor): nir.SourcePosition =
@@ -1394,9 +1412,7 @@ private[linker] class Reach(
   }
 
   protected object UnsupportedFeatureExtractor {
-    import UnsupportedFeature._
-    val UnsupportedSymbol =
-      nir.Global.Top("scala.scalanative.runtime.UnsupportedFeature")
+    import UnsupportedFeature.{Class => UnsupportedSymbol, _}
 
     // Add stubs for NIR when checkFeatures is disabled
     val injects: Seq[nir.Defn] =
@@ -1547,6 +1563,8 @@ private[scalanative] object Reach {
       backtrace: List[BackTraceElement]
   )
   object UnsupportedFeature {
+    val Class = nir.Global.Top("scala.scalanative.runtime.UnsupportedFeature")
+
     sealed abstract class Kind(val details: String)
     case object SystemThreads
         extends Kind(

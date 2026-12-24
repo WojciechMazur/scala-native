@@ -24,6 +24,47 @@ sealed abstract class ClassLoader {
 
 object ClassLoader {
 
+  /** Whether code outside the class depends on the body of `defn`, not only on
+   *  its signature: methods inlined everywhere, evaluated when linking or of C
+   *  symbols, and empty constructors, which let modules be allocated
+   *  statically.
+   */
+  private[scalanative] def needsBody(defn: nir.Defn.Define): Boolean = {
+    val attrs = defn.attrs
+    attrs.isExtern || defn.name.sig.isExtern || attrs.isLinktimeResolved ||
+      attrs.inlineHint == nir.Attr.AlwaysInline ||
+      (defn.name.sig.isCtor && defn.insts.size == 2)
+  }
+
+  /** What a library unit is compiled from, see `build.units.UnitCompile`: its
+   *  `owned` classes and the signatures of its `dependencies`. No other class
+   *  exists, whatever else the program has on the classpath.
+   */
+  private[scalanative] final class OfUnit(
+      underlying: ClassLoader,
+      owned: nir.Global.Top => Boolean,
+      dependencies: nir.Global.Top => Boolean,
+      val definedServicesProviders: Map[
+        nir.Global.Top,
+        Iterable[nir.Global.Top]
+      ]
+  ) extends ClassLoader {
+    lazy val classesWithEntryPoints: Iterable[nir.Global.Top] =
+      underlying.classesWithEntryPoints.filter(owned)
+
+    def load(global: nir.Global.Top): Option[Seq[nir.Defn]] =
+      if (owned(global)) underlying.load(global)
+      else if (dependencies(global))
+        underlying
+          .load(global)
+          .map(_.map {
+            case defn: nir.Defn.Define if !needsBody(defn) =>
+              defn.copy(insts = Nil)(defn.pos)
+            case defn => defn
+          })
+      else None
+  }
+
   def fromDisk(config: build.Config)(implicit in: Scope): ClassLoader =
     build.store.BuildCache.open(config) match {
       // Granular builds load classes from the libraries derived from the

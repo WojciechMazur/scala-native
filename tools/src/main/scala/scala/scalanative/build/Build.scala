@@ -150,6 +150,10 @@ object Build {
       // validate Config
       var config = Validator.validate(initialConfig)
       config.logger.debug(config.toString())
+      // Programs share the libraries compiled apart: these support threads
+      // unless multithreading is disabled, whether a program uses them or not
+      if (usesUnits(config) && config.compilerConfig.multithreading.isEmpty)
+        config = config.withCompilerConfig(_.withMultithreading(true))
       def linkNIRForEntries = ScalaNative.link(config, entries(config))
 
       linkNIRForEntries

@@ -3,7 +3,7 @@ package build
 package units
 
 import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Path}
+import java.nio.file.{Files, Path, Paths}
 
 import scala.collection.mutable
 import scala.concurrent.duration.Duration
@@ -11,7 +11,9 @@ import scala.concurrent.{Await, ExecutionContext, Future}
 
 import scala.scalanative.build.store.{ActionKey, BuildCache, Digest}
 import scala.scalanative.codegen.llvm.CodeGen
-import scala.scalanative.linker.{ClassLoader, Reach, ReachabilityAnalysis}
+import scala.scalanative.linker.{
+  ClassLoader, LinktimeIntrinsicCallsResolver, Reach, ReachabilityAnalysis
+}
 
 /** What a compiled library unit provides to programs and dependent units.
  *
@@ -39,9 +41,16 @@ private[scalanative] final case class UnitManifest(
 ) {
   def defined: Set[nir.Global] = exports ++ hidden
 
-  /** Changes only when what dependants may refer to changes. */
-  lazy val exportsDigest: Digest =
-    Digest.of(exports.toSeq.map(_.mangle).sorted.mkString("\n"))
+  /** Changes only when what dependants may refer to changes. Not with the array
+   *  classes: dependants define the ones they use themselves.
+   */
+  lazy val exportsDigest: Digest = Digest.of(
+    exports.toSeq
+      .filterNot(UnitCompile.isArrayClass)
+      .map(_.mangle)
+      .sorted
+      .mkString("\n")
+  )
 
   def serialize: String = {
     def lines(kind: String, names: Set[nir.Global]) =
@@ -118,6 +127,10 @@ private[scalanative] final case class CompiledUnit(
 /** Compiles every definition of a library unit, independently of the programs
  *  that will link it.
  *
+ *  A unit is a function of its classpath entries, the signatures of its
+ *  dependencies and the settings reaching its code, see `settingsOf`. Nothing
+ *  else of a program may enter it: its key would not tell.
+ *
  *  All definitions of the unit are reached, with whatever they need from its
  *  dependencies. A definition referring to a symbol missing from the classpath,
  *  unsupported in the configuration, listed in
@@ -147,7 +160,7 @@ private[scalanative] object UnitCompile {
       manifest
     }
   }
-  final val FormatVersion = 15
+  final val FormatVersion = 16
 
   /** Compiles the library units of `partition`, dependencies first, as stored
    *  actions. Returns them by index in the partition, library units only.
@@ -158,10 +171,12 @@ private[scalanative] object UnitCompile {
       loader: ClassLoader,
       cache: BuildCache
   )(implicit ec: ExecutionContext): Map[Int, CompiledUnit] = {
-    val owners = ownersOf(partition)
+    val owners = ownersOf(partition, config.classPath)
     val compiled = mutable.LinkedHashMap.empty[Int, CompiledUnit]
     partition.zipWithIndex.foreach {
-      case (unit, index) if isLibrary(unit) =>
+      // Entries without Scala Native classes of their own need no library
+      case (unit, index)
+          if isLibrary(unit) && owned(unit, index, owners).nonEmpty =>
         val dependencies = transitiveDependencies(partition, index)
         // Dependencies outside libraries are never compiled apart
         if (dependencies.forall(compiled.contains))
@@ -185,20 +200,42 @@ private[scalanative] object UnitCompile {
   def isLibrary(unit: BuildUnit): Boolean =
     unit.entries.forall { case (entry, _) => Files.isRegularFile(entry) }
 
-  def ownersOf(partition: Seq[BuildUnit]): Map[nir.Global.Top, Int] = {
+  /** The unit of each class: the first entry of `classpath` defining a class
+   *  owns it, as when linking.
+   */
+  def ownersOf(
+      partition: Seq[BuildUnit],
+      classpath: Seq[Path]
+  ): Map[nir.Global.Top, Int] = {
     val owners = mutable.HashMap.empty[nir.Global.Top, Int]
-    // The first entry defining a class owns it, as when linking
-    val byEntry = partition.zipWithIndex.flatMap {
-      case (unit, index) => unit.entries.map { case (e, l) => (e, l, index) }
-    }
-    byEntry.foreach {
-      case (_, library, index) =>
-        library.classes.foreach { cls =>
-          if (!owners.contains(cls.name)) owners(cls.name) = index
-        }
-    }
+    val rank = classpath.zipWithIndex.reverse.toMap
+    partition.zipWithIndex
+      .flatMap {
+        case (unit, index) => unit.entries.map { case (e, l) => (e, l, index) }
+      }
+      .sortBy { case (entry, _, _) => rank.getOrElse(entry, Int.MaxValue) }
+      .foreach {
+        case (_, library, index) =>
+          library.classes.foreach { cls =>
+            if (!owners.contains(cls.name)) owners(cls.name) = index
+          }
+      }
+    // Stubs added when `checkFeatures` is off are compiled with the runtime
+    owners
+      .get(nir.Rt.Object.name)
+      .foreach(owners(Reach.UnsupportedFeature.Class) = _)
     owners.toMap
   }
+
+  /** The classes compiled in `unit`: not the ones another entry shadows. */
+  private def owned(
+      unit: BuildUnit,
+      index: Int,
+      owners: Map[nir.Global.Top, Int]
+  ): Seq[ClassIndex] =
+    unit.entries
+      .flatMap(_._2.classes)
+      .filter(cls => owners.get(cls.name).contains(index))
 
   /** The unit `name` belongs to. Classes synthesized for lambdas belong to the
    *  class declaring the implementation, see `LambdaClasses.withOwners`.
@@ -214,6 +251,12 @@ private[scalanative] object UnitCompile {
       }
     }
 
+  /** Classes of arrays of references and their markers belong to no library:
+   *  every unit using one defines it, the linker keeps one of the equal copies.
+   */
+  private[units] def isArrayClass(name: nir.Global): Boolean =
+    nir.Type.isSyntheticArrayClass(name.top) || nir.Type.isArrayMarker(name.top)
+
   def transitiveDependencies(
       partition: Seq[BuildUnit],
       index: Int
@@ -226,8 +269,88 @@ private[scalanative] object UnitCompile {
     seen.toSeq.sorted
   }
 
-  private def compileUnit(
+  /** The part of the config of a program that the code of a unit depends on, so
+   *  that programs differing in the rest share the unit. Settings are dropped
+   *  one by one: a new one applies to units until listed here.
+   *
+   *  @param services
+   *    the enabled providers of the services the unit may load
+   */
+  private def settingsOf(
       config: Config,
+      unit: BuildUnit,
+      services: Map[nir.Global.Top, Seq[nir.Global.Top]]
+  ): Config = {
+    val entries = unit.entries.map(_._1)
+    // Jars of sources are known to the build tool or next to the library
+    val sources = entries.flatMap { entry =>
+      val name = entry.getFileName.toString.stripSuffix(".jar") + "-sources.jar"
+      config.sourcesClassPath
+        .find(_.getFileName.toString == name)
+        .orElse(Some(entry.resolveSibling(name)).filter(Files.exists(_)))
+    }
+    config
+      .withClassPath(entries)
+      .withSourcesClassPath(sources)
+      .withCompilerConfig { c =>
+        c.withServiceProviders(services.map {
+          case (service, providers) => service.id -> providers.map(_.id)
+        }).withBaseName("")
+          .withEmbedResources(false)
+          .withResourceIncludePatterns(Nil)
+          .withResourceExcludePatterns(Nil)
+          .withCheck(false)
+          .withCheckFatalWarnings(false)
+          .withDump(false)
+          // The optimizer runs on programs only
+          .withOptimize(true)
+          .withOptimizerConfig(OptimizerConfig.empty)
+          .withIncrementalCompilation(true)
+      }
+  }
+
+  /** The enabled providers of the services `classes` refer to. Providers may be
+   *  in any library or in the program: calls loading one the unit does not
+   *  depend on are left out of the unit.
+   */
+  private def servicesOf(
+      config: Config,
+      classes: Seq[ClassIndex],
+      owners: Map[nir.Global.Top, Int],
+      loader: ClassLoader
+  ): Map[nir.Global.Top, Seq[nir.Global.Top]] = {
+    val enabled = config.compilerConfig.serviceProviders
+    val referred =
+      if (enabled.isEmpty) Set.empty[nir.Global.Top]
+      else
+        classes
+          .filter(cls => (cls.name +: cls.references).exists(isServiceLoader))
+          .flatMap(cls => cls.name +: cls.references)
+          .toSet
+    loader.definedServicesProviders.flatMap {
+      case (service, providers) if referred.contains(service) =>
+        val names = enabled.getOrElse(service.id, Nil).toSet
+        val found =
+          providers.filter(p => names.contains(p.id) && owners.contains(p))
+        if (found.isEmpty) None else Some(service -> found.toSeq)
+      case _ => None
+    }
+  }
+
+  private def isServiceLoader(name: nir.Global.Top): Boolean =
+    name == LinktimeIntrinsicCallsResolver.ServiceLoader ||
+      name == LinktimeIntrinsicCallsResolver.ServiceLoaderModule
+
+  /** Sources of a module of the project being built are found in the working
+   *  directory, other libraries never take theirs from it.
+   */
+  private def isLocal(unit: BuildUnit): Boolean = {
+    val cwd = Paths.get("").toAbsolutePath()
+    unit.entries.exists(_._1.toAbsolutePath().normalize().startsWith(cwd))
+  }
+
+  private def compileUnit(
+      programConfig: Config,
       partition: Seq[BuildUnit],
       index: Int,
       dependencies: Map[Int, CompiledUnit],
@@ -236,24 +359,25 @@ private[scalanative] object UnitCompile {
       cache: BuildCache
   )(implicit ec: ExecutionContext): CompiledUnit = {
     val unit = partition(index)
+    val classes = owned(unit, index, owners)
+    val services = servicesOf(programConfig, classes, owners, loader)
+    val config = settingsOf(programConfig, unit, services)
+    // By what enters the key only: the order of the partition depends on the
+    // rest of the classpath, the digest of a dependency on its method bodies
+    val orderedDependencies = dependencies.values.toSeq.sortBy { dep =>
+      (dep.unit.abiDigest.hash, dep.manifest.exportsDigest.hash)
+    }
     val id = unit.digest.hash.take(16)
     val dir = config.workDir.resolve("units").resolve(id)
     val archive = dir.resolve("unit.a")
     val manifestPath = dir.resolve("unit.exports")
-    // Classpath entries without Scala Native classes need no library
-    val ownsClasses = unit.entries.exists {
-      case (_, library) =>
-        library.classes.exists(cls => owners.get(cls.name).contains(index))
-    }
     val native =
-      if (!config.compilerConfig.useDynamicLibraries || !ownsClasses) None
+      if (!config.compilerConfig.useDynamicLibraries) None
       else {
         // Units without the runtime native code reuse the object of a
         // dependency
-        val dependencySections = dependencies.toSeq
-          .sortBy(_._1)
-          .flatMap(_._2.sections)
-          .headOption
+        val dependencySections =
+          orderedDependencies.flatMap(_.sections).headOption
         Some(
           Native(
             dir.resolve("natives.a"),
@@ -262,19 +386,25 @@ private[scalanative] object UnitCompile {
           )
         )
       }
-    val key = dependencies.toSeq
-      .sortBy(_._1)
-      .foldLeft(
-        ActionKey
-          .builder("compile-unit", FormatVersion)
-          .add("unit", unit.digest)
-          .add("plan", Digest.of(unitPlan(config)))
-      ) {
-        case (builder, (_, dep)) =>
-          builder
-            .add("dependency-abi", dep.unit.abiDigest)
-            .add("dependency-exports", dep.manifest.exportsDigest)
-      }
+    val key = ActionKey
+      .builder("compile-unit", FormatVersion)
+      .add("unit", unit.digest)
+      .addAll("classes", classes.map(_.name.id).sorted)
+      // Linking options only reach the shared library
+      .add(
+        "plan",
+        Digest.of(
+          unitPlan(config.withCompilerConfig(_.withLinkingOptions(Nil)))
+        )
+      )
+    orderedDependencies.foreach { dep =>
+      key
+        .add("dependency-abi", dep.unit.abiDigest)
+        .add("dependency-exports", dep.manifest.exportsDigest)
+    }
+    if (config.compilerConfig.sourceLevelDebuggingConfig.enabled &&
+        isLocal(unit))
+      key.add("sources-in", Paths.get("").toAbsolutePath().toString)
     native.flatMap(_.dependencySections).foreach { sections =>
       key.add("dependency-sections", cache.digest(sections))
     }
@@ -284,13 +414,20 @@ private[scalanative] object UnitCompile {
       }
     // Programs built at once compile each unit once
     cache.run(key.result(), outputs, exclusive = true) {
+      val visible = dependencies.keySet
       val manifest = compileSources(
         config,
+        programConfig,
         unit,
         index,
         dependencies,
         owners,
-        loader,
+        new ClassLoader.OfUnit(
+          loader,
+          owned = owners.get(_).contains(index),
+          dependencies = owners.get(_).exists(visible),
+          services
+        ).remembering,
         cache,
         dir,
         archive,
@@ -332,7 +469,10 @@ private[scalanative] object UnitCompile {
       cache: BuildCache
   ): Path = {
     val dependencyLibraries =
-      dependencies.toSeq.sortBy(_._1).flatMap(_._2.library)
+      dependencies.values
+        .flatMap(_.library)
+        .toSeq
+        .sortBy(_.getFileName.toString)
     // Libraries of other platforms are left out, Scala externs being weak
     val links =
       manifest.links.toSeq.sorted.filter(LLVM.isLinkable(config, _))
@@ -383,11 +523,13 @@ private[scalanative] object UnitCompile {
   }
 
   // What unit code depends on besides its definitions: the build plan without
-  // the classpath and the artifact
+  // the classpath, the artifact and the location of libraries
   private def unitPlan(config: Config): String = {
     val plan = Build.plan(config.withClassPath(Nil).withMainClass(None))
     plan.inputs
-      .filterNot { case (name, _) => Set("classpath", "artifact")(name) }
+      .filterNot {
+        case (name, _) => Set("classpath", "artifact", "libraries")(name)
+      }
       .mkString("\n")
   }
 
@@ -414,14 +556,19 @@ private[scalanative] object UnitCompile {
       cache: BuildCache,
       dir: Path
   )(implicit ec: ExecutionContext): Generated = {
-    val provided = dependencies.values.flatMap(_.manifest.exports).toSet
+    // Which arrays a dependency uses is no part of its interface
+    val provided = dependencies.values
+      .flatMap(_.manifest.exports)
+      .filterNot(isArrayClass)
+      .toSet
     val (analyzed, unanalyzed) = withoutUnanalyzed(analysis)
     val (meta, lowered, unlowered) = Await.result(
       CodeGen.lowerUnit(config, analyzed, provided),
       Duration.Inf
     )
     def isOwned(defn: nir.Defn) =
-      ownerOf(owners, defn.name.top).contains(index)
+      isArrayClass(defn.name) ||
+        ownerOf(owners, defn.name.top).contains(index)
     val (declarations, undeclared) =
       CodeGen.declareMissing(analysis, lowered.filter(isOwned), lowered)(
         meta,
@@ -457,7 +604,8 @@ private[scalanative] object UnitCompile {
       env,
       selected,
       dir.resolve("ir"),
-      cache.jarSources
+      cache.jarSources,
+      localSources = isLocal(unit)
     )
     Generated(
       Await.result(Future.sequence(irFiles), Duration.Inf),
@@ -469,11 +617,12 @@ private[scalanative] object UnitCompile {
 
   private def compileSources(
       config: Config,
+      programConfig: Config,
       unit: BuildUnit,
       index: Int,
       dependencies: Map[Int, CompiledUnit],
       owners: Map[nir.Global.Top, Int],
-      loader: ClassLoader,
+      unitLoader: ClassLoader,
       cache: BuildCache,
       dir: Path,
       archive: Path,
@@ -486,14 +635,8 @@ private[scalanative] object UnitCompile {
         config.withCompilerConfig(
           _.withCompileOptions(_ ++ Seq("-fPIC", "-fvisibility=default"))
         )
-    val owned: Seq[nir.Global.Top] = unit.entries.flatMap {
-      case (_, library) =>
-        library.classes.map(_.name).filter(owners.get(_).contains(index))
-    }
-    // Every definition of the unit, and what code generation needs, loaded
-    // once: the analysis keeps them
-    val unitLoader = loader.remembering
-    val entries = owned.flatMap { cls =>
+    // Every definition of the unit and what code generation needs
+    val entries = owned(unit, index, owners).map(_.name).flatMap { cls =>
       cls +: unitLoader.load(cls).toSeq.flatten.map(_.name)
     } ++ ScalaNative.entries(config.withMainClass(None))
     val analysis = config.logger.time(s"Reaching unit ${describe(unit)}") {
@@ -531,9 +674,9 @@ private[scalanative] object UnitCompile {
     native.foreach { native =>
       val nativeLibs = {
         val entries = unit.entries.map(_._1.toAbsolutePath()).toSet
-        // With the build config: the native code directories follow from it
+        // The native code directories follow from the config of the program
         NativeLib
-          .findNativeLibs(config)
+          .findNativeLibs(programConfig)
           .filter(lib => entries.contains(lib.src.toAbsolutePath()))
       }
       compileNatives(unitConfig, unit, analysis, cache, nativeLibs, native)
@@ -756,13 +899,34 @@ private[scalanative] object UnitCompile {
         case _ => ()
       }
     }
-    val kept = references.keySet -- excluded.keySet
+    val kept = withoutUnusedArrays(
+      references.keySet.toSet[nir.Global] -- excluded.keySet,
+      references
+    )
     val trapped = kept.iterator
       .filter(isMetadata)
       .map(name => name -> references(name).filter(r => !isAvailable(r)))
       .filter(_._2.nonEmpty)
       .toMap
     Partition(kept, excluded.toMap, trapped)
+  }
+
+  // The analysis also reaches the arrays in signatures of dependencies
+  private def withoutUnusedArrays(
+      kept: Set[nir.Global],
+      references: Map[nir.Global, Set[nir.Global]]
+  ): Set[nir.Global] = {
+    val (arrays, others) = kept.partition(isArrayClass)
+    val used = mutable.HashSet.empty[nir.Global.Top]
+    var todo = others.toList
+    while (todo.nonEmpty) {
+      val name = todo.head
+      todo = todo.tail
+      references(name).foreach { ref =>
+        if (arrays.contains(ref) && used.add(ref.top)) todo ::= ref
+      }
+    }
+    others ++ arrays.filter(name => used.contains(name.top))
   }
 
   private def withTraps(defn: nir.Defn, methods: Set[nir.Global]): nir.Defn = {

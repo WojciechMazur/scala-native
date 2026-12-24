@@ -928,18 +928,31 @@ private[codegen] abstract class AbstractCodeGen(
           // Of the type of the value, which may not be the declared one
           val init = value(rhs)
           val sectionAlign = ir.Alignment(platform.sizeOfPtr)
+          // Library units and the program each define the array classes they
+          // use. In shared libraries the loader picks one of the copies.
+          val isMerged = meta.granular && (
+            nir.Type.isSyntheticArrayClass(name.owner) ||
+            nir.Type.isArrayMarker(name.owner)
+          )
+          val comdat =
+            if (!isMerged || meta.buildConfig.targetsApple) ir.ComdatId.None
+            else arrayClassComdat(name.owner)
           val globalAttrs = section match {
             case Some(section) if section.anonymous =>
               ir.GlobalAttrs(
                 linkage = ir.Linkage.Private,
                 section = section.llvmName(meta.buildConfig),
-                align = sectionAlign
+                align = sectionAlign,
+                comdat = comdat
               )
             case Some(section) =>
               ir.GlobalAttrs(
+                linkage =
+                  if (isMerged) ir.Linkage.WeakODR else ir.Linkage.External,
                 visibility = visibility,
                 section = section.llvmName(meta.buildConfig),
-                align = sectionAlign
+                align = sectionAlign,
+                comdat = comdat
               )
             case None =>
               ir.GlobalAttrs(visibility = visibility)
@@ -961,6 +974,19 @@ private[codegen] abstract class AbstractCodeGen(
       }
     id
   }
+
+  // Of the RTTI and of the entries listing it
+  private def arrayClassComdat(cls: nir.Global.Top): ir.ComdatId =
+    arrayClassComdats.getOrElseUpdate(
+      cls, {
+        val rtti = cls.member(nir.Sig.Generated("type"))
+        val comdat = moduleBuilder.comdat(mangled(rtti))
+        moduleBuilder.placeComdat(comdat)
+        comdat
+      }
+    )
+  private val arrayClassComdats =
+    mutable.Map.empty[nir.Global.Top, ir.ComdatId]
 
   private val usedGlobals = mutable.UnrolledBuffer.empty[nir.Global]
 

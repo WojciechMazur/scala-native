@@ -17,10 +17,13 @@ import scala.scalanative.io.VirtualDirectory
  *    unpacks the sources of a jar to a shared location, and tells the location
  *    debug information shall name instead, see
  *    `build.store.BuildCache.jarSources`
+ *  @param localSources
+ *    whether to look for sources in the working directory of the build
  */
 private[codegen] class SourceCodeCache(
     config: build.Config,
-    jarSources: Path => Option[(Path, String)] = _ => None
+    jarSources: Path => Option[(Path, String)] = _ => None,
+    localSources: Boolean = true
 ) {
   lazy val sourceCodeDir = {
     val dir = config.workDir.resolve("sources")
@@ -72,7 +75,9 @@ private[codegen] class SourceCodeCache(
   private val loggedMissingSourcesForCp = mutable.Set.empty[Path]
 
   private val cwd = Paths.get(".").toRealPath()
-  private lazy val localSourceDirs = {
+  private lazy val localSourceDirs =
+    if (localSources) findLocalSourceDirs() else IndexedSeq.empty[Path]
+  private def findLocalSourceDirs(): IndexedSeq[Path] = {
     val directories = IndexedSeq.newBuilder[Path]
     Files.walkFileTree(
       cwd,

@@ -145,7 +145,9 @@ object CodeGen {
     if (provided.isEmpty) defns
     else
       defns.map {
-        case defn: nir.Defn.Define if provided.contains(defn.name) =>
+        // Dependencies of units are loaded without bodies
+        case defn: nir.Defn.Define
+            if provided.contains(defn.name) || defn.insts.isEmpty =>
           nir.Defn.Declare(defn.attrs, defn.name, defn.ty)(defn.pos)
         case defn => defn
       }
@@ -224,7 +226,8 @@ object CodeGen {
       env: Seq[nir.Defn],
       selected: Seq[nir.Defn],
       outputDir: Path,
-      jarSources: Path => Option[(Path, String)]
+      jarSources: Path => Option[(Path, String)],
+      localSources: Boolean
   )(implicit ec: ExecutionContext): Seq[Future[(Path, Set[String])]] = {
     implicit val _meta: CodeGenMetadata = meta
     val envMap = env.map(defn => defn.name -> defn).toMap
@@ -232,7 +235,7 @@ object CodeGen {
     // Shared by the whole unit, the scope outlives the generation
     val scope = Scope.unsafe()
     val dir = VirtualDirectory.real(outputDir)(scope)
-    val sourceCodeCache = new SourceCodeCache(config, jarSources)
+    val sourceCodeCache = new SourceCodeCache(config, jarSources, localSources)
     // Darwin's linker needs a compilation unit per source file, see emit
     def sourceOf(defn: nir.Defn): String = defn.pos.source match {
       case nir.SourceFile.Relative(path) => path

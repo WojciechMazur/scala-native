@@ -604,7 +604,8 @@ private[codegen] abstract class AbstractCodeGen(
   }
 
   /** Every module defines the literals it uses, merged by the linker into one
-   *  instance per content. The list entry shares the literal's comdat.
+   *  instance per content and image: the shared libraries of a granular build
+   *  have their own. The list entry shares the literal's comdat.
    */
   private def stringLiteral(symbol: String, value: nir.Val): ir.GlobalId = {
     val init = constValue(value)
@@ -621,11 +622,7 @@ private[codegen] abstract class AbstractCodeGen(
       init,
       ir.GlobalAttrs(
         linkage = ir.Linkage.LinkOnceODR,
-        // Equal literals of all images are one instance
-        visibility =
-          if (meta.buildConfig.compilerConfig.useDynamicLibraries)
-            ir.Visibility.Default
-          else ir.Visibility.Hidden,
+        visibility = ir.Visibility.Hidden,
         section = GlobalSections.Strings.llvmName(meta.buildConfig),
         align = ir.Alignment(platform.sizeOfPtr),
         comdat = comdat

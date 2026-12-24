@@ -4,6 +4,7 @@ import java.lang.ref.WeakReference
 import java.util.concurrent.{ConcurrentHashMap, CountDownLatch}
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.Platform
@@ -29,11 +30,23 @@ class StringInternTest {
     assertSame("intern-with-suffix", ("intern-with" + suffix).intern())
   }
 
-  // The same literal in javalib and in this class is a single instance
+  // The same literal in javalib and in this class is a single instance, unless
+  // they are in different shared libraries
   @Test def literalsAreSharedAcrossLibraries(): Unit = {
+    assumeFalse(
+      "Shared libraries have their own literals",
+      System.getenv("SCALANATIVE_GRANULAR_DYNAMIC") == "true"
+    )
     assertSame("null", String.valueOf(null: AnyRef))
     assertSame("true", java.lang.Boolean.toString(true))
     assertSame("false", copyOf("false").intern())
+    assertSame("", copyOf("").intern())
+  }
+
+  @Test def equalLiteralsOfLibrariesInternToSameInstance(): Unit = {
+    assertSame("true".intern(), java.lang.Boolean.toString(true).intern())
+    assertSame("true".intern(), copyOf("true").intern())
+    assertSame("".intern(), copyOf("").intern())
   }
 
   @Test def runtimeStringsInternToFirstInstance(): Unit = {
@@ -54,7 +67,6 @@ class StringInternTest {
     assertEquals("Aa".hashCode, "BB".hashCode)
     assertSame("Aa", copyOf("Aa").intern())
     assertSame("BB", copyOf("BB").intern())
-    assertSame("", copyOf("").intern())
   }
 
   @Test def manyRuntimeStrings(): Unit = {

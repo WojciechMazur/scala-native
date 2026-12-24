@@ -11,8 +11,8 @@ import scala.scalanative.runtime.{GC, RawPtr, RawSize, fromRawPtr, toRawPtr}
 import scala.scalanative.unsigned._
 
 /** Canonical strings of String.intern. The linker keeps one instance of each
- *  literal, listed in a section indexed on first use; other strings are held
- *  weakly, so the GC can reclaim them.
+ *  literal per image, listed in a section indexed on first use; other strings
+ *  are held weakly, so the GC can reclaim them.
  */
 private[lang] object InternedStrings {
 
@@ -41,10 +41,12 @@ private[lang] object InternedStrings {
     var capacity = 16
     while (capacity < count * 2) capacity <<= 1
     val table = new Array[String](capacity)
-    image = 0
-    while (image < images) {
+    // The first instance added is the canonical one. The executable registers
+    // after the shared libraries it depends on.
+    image = images - 1
+    while (image >= 0) {
       addLiterals(table, Proxy.stringListSection(image))
-      image += 1
+      image -= 1
     }
     table
   }
@@ -70,7 +72,6 @@ private[lang] object InternedStrings {
         var slot = spread(literal.hashCode()) & (capacity - 1)
         while (table(slot) != null && table(slot) != literal)
           slot = (slot + 1) & (capacity - 1)
-        // The first image's instance is the canonical one
         if (table(slot) == null) table(slot) = literal
       }
       i += 1

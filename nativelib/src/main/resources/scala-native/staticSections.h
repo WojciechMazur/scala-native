@@ -52,6 +52,7 @@ scalanative_static_arrayclasses_section(void);
 SN_SECTION_LOCAL void scalanative_register_current_image(void);
 
 /* The registry of loaded images, kept by the runtime, see staticRoots.c */
+#define SN_MAX_IMAGES 256
 void scalanative_register_image(const SNImageSections *image);
 size_t scalanative_images_count(void);
 const SNImageSections *scalanative_image_at(size_t index);

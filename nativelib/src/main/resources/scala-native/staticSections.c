@@ -68,7 +68,9 @@ static SNImageSections thisImage;
 static atomic_bool thisImageRegistered;
 
 SN_SECTION_LOCAL void scalanative_register_current_image(void) {
-    if (atomic_exchange(&thisImageRegistered, true))
+    // Loaded first: called for every stack trace, see framePointerWalk.c
+    if (atomic_load(&thisImageRegistered) ||
+        atomic_exchange(&thisImageRegistered, true))
         return;
     thisImage.strings = *scalanative_static_strings_section();
     thisImage.classinfo = *scalanative_static_classinfo_section();

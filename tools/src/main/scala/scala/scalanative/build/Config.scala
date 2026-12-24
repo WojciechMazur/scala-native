@@ -215,8 +215,8 @@ sealed trait Config {
 
   /** Generated code and the runtime keep frame pointers, and stack traces walk
    *  them. Compact unwind info on Apple arm64 needs them too. Outside Apple the
-   *  walk trusts frame records only in our own image, which a static library
-   *  shares with host code.
+   *  walk trusts frame records only in our own images, and a static library
+   *  shares its image with host code.
    */
   private[scalanative] lazy val keepsFramePointers: Boolean =
     (targetsAarch64 || targetsX86_64) && !targetsWindows &&

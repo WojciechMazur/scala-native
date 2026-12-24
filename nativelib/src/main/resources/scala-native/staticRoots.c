@@ -10,8 +10,6 @@
  * with dlopen. Registered images are never removed, unit libraries are not
  * unloaded.
  */
-#define SN_MAX_IMAGES 256
-
 static _Atomic(const SNImageSections *) images[SN_MAX_IMAGES];
 static atomic_size_t imagesCount;
 static atomic_bool staticRootsRegistered;

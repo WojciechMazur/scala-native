@@ -27,6 +27,7 @@
 #include "gc/shared/ThreadUtil.h"
 #include "nativeThreadTLS.h"
 #include "stackOverflowGuards.h"
+#include "staticSections.h"
 
 /*
  * Stack trace capture by walking frame records {caller's frame pointer,
@@ -41,9 +42,10 @@
  * On Apple, system libraries keep frame pointers too. Elsewhere they, and C
  * code linked by the user, may be built without them: such a function leaves
  * the frame pointer register holding whatever it was used for. Frame records
- * are followed only while the return address is in the text of our own image,
- * all of it compiled with frame pointers. libunwind continues from the first
- * frame outside it. A prebuilt archive linked into the image without frame
+ * are followed only while the return address is in the text of our own images,
+ * all of it compiled with frame pointers: the one with the runtime and the
+ * shared libraries of a granular build. libunwind continues from the first
+ * frame outside them. A prebuilt archive linked into an image without frame
  * pointers is not told apart: a callback through one of its functions that
  * leaves the frame pointer untouched loses that function and its caller's
  * frame from the trace.
@@ -67,43 +69,78 @@ static inline uintptr_t stripPointerAuthentication(uintptr_t pc) {
 }
 
 #ifdef SCALANATIVE_FRAME_POINTER_HANDOFF
-int scalanative_frame_pointer_walk(uintptr_t **out);
-
-// The executable segment of the image holding this file, looked up once
-static struct {
-    int state; // 0: unknown, 2: looking up, 1: found, -1: not found
+typedef struct {
     uintptr_t start, end;
+} TextRange;
+
+// The text of the registered images, see staticRoots.c. Only appended to.
+static struct {
+    int updating;
+    size_t images; // the number of images looked up
+    size_t count;
+    TextRange ranges[SN_MAX_IMAGES];
 } ownText;
 
-static int findOwnText(struct dl_phdr_info *info, size_t size, void *data) {
-    uintptr_t self = (uintptr_t)&scalanative_frame_pointer_walk;
+typedef struct {
+    uintptr_t address;
+    TextRange text;
+} TextSearch;
+
+// Finds the executable segments of the image holding `address`
+static int findText(struct dl_phdr_info *info, size_t size, void *data) {
+    TextSearch *search = (TextSearch *)data;
+    TextRange text = {UINTPTR_MAX, 0};
+    int found = 0;
     for (int i = 0; i < info->dlpi_phnum; i++) {
         const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD)
+            continue;
         uintptr_t start = info->dlpi_addr + ph->p_vaddr;
-        if (ph->p_type == PT_LOAD && (ph->p_flags & PF_X) && self >= start &&
-            self - start < ph->p_memsz) {
-            ownText.start = start;
-            ownText.end = start + ph->p_memsz;
-            return 1;
+        uintptr_t end = start + ph->p_memsz;
+        if (search->address >= start && search->address < end)
+            found = 1;
+        if (ph->p_flags & PF_X) {
+            text.start = start < text.start ? start : text.start;
+            text.end = end > text.end ? end : text.end;
         }
     }
-    return 0;
+    if (found)
+        search->text = text;
+    return found;
 }
 
+// Whether the text of all images is known, looks up newly registered ones
 static inline int ownTextFound(void) {
-    int state = __atomic_load_n(&ownText.state, __ATOMIC_ACQUIRE);
-    if (state == 0 &&
-        __atomic_compare_exchange_n(&ownText.state, &state, 2, 0,
-                                    __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
-        // The only writer of the range, other threads use libunwind meanwhile
-        state = dl_iterate_phdr(findOwnText, NULL) ? 1 : -1;
-        __atomic_store_n(&ownText.state, state, __ATOMIC_RELEASE);
+    size_t images = scalanative_images_count();
+    if (__atomic_load_n(&ownText.images, __ATOMIC_ACQUIRE) >= images)
+        return 1;
+    // The only writer, other threads use libunwind meanwhile
+    if (__atomic_exchange_n(&ownText.updating, 1, __ATOMIC_ACQUIRE))
+        return 0;
+    size_t i = ownText.images, count = ownText.count;
+    for (; i < images; i++) {
+        const SNImageSections *image = scalanative_image_at(i);
+        if (image == NULL)
+            break; // being registered
+        TextSearch search = {(uintptr_t)image, {0, 0}};
+        if (dl_iterate_phdr(findText, &search) &&
+            search.text.start < search.text.end)
+            ownText.ranges[count++] = search.text;
     }
-    return state == 1;
+    __atomic_store_n(&ownText.count, count, __ATOMIC_RELEASE);
+    __atomic_store_n(&ownText.images, i, __ATOMIC_RELEASE);
+    __atomic_store_n(&ownText.updating, 0, __ATOMIC_RELEASE);
+    return i >= images;
 }
 
 static inline int isForeign(uintptr_t pc) {
-    return pc - ownText.start >= ownText.end - ownText.start;
+    size_t count = __atomic_load_n(&ownText.count, __ATOMIC_ACQUIRE);
+    for (size_t i = 0; i < count; i++) {
+        TextRange text = ownText.ranges[i];
+        if (pc - text.start < text.end - text.start)
+            return 0;
+    }
+    return 1;
 }
 
 /* The frames below the thread's first own frame (the C library's thread start

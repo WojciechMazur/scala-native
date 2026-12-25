@@ -223,7 +223,7 @@ object CodeGen {
     }
   }
 
-  /** Writes `selected` to `outputDir`, one IR file per source file, with
+  /** Writes `selected` to `outputDir`, one IR file per group of sources, with
    *  references to `env` declared, C symbols weakly. Returns the IR files with
    *  the C symbols each refers to. Units linked as shared libraries export
    *  their globals too.
@@ -244,15 +244,9 @@ object CodeGen {
     val scope = Scope.unsafe()
     val dir = VirtualDirectory.real(outputDir)(scope)
     val sourceCodeCache = new SourceCodeCache(config, jarSources, localSources)
-    // Darwin's linker needs a compilation unit per source file, see emit
-    def sourceOf(defn: nir.Defn): String = defn.pos.source match {
-      case nir.SourceFile.Relative(path) => path
-      case _                             => defn.name.top.id
-    }
-    val generators = selected.groupBy(sourceOf).toSeq.map {
-      case (source, defns) =>
+    val generators = SourceGroups(selected).toSeq.map {
+      case (id, defns) =>
         Future {
-          val id = build.store.Digest.of(source).hash.take(24)
           val codegen = Impl(
             envMap,
             defns.sortBy(_.name),
@@ -350,24 +344,30 @@ object CodeGen {
         val ctx = new IncrementalCodeGenContext(config, meta)
         ctx.collectFromPreviousState()
 
-        // Partition into multiple LLVM IR files per Scala source file originated from.
-        // We previously partitioned LLVM IR files by package.
-        // However, this caused issues with the Darwin linker when generating N_OSO symbols,
-        // if a single Scala source file generates multiple LLVM IR files with the compilation unit DIEs
-        // referencing the same Scala source file.
-        // Because, the Darwin linker distinguishes compilation unit DIEs (debugging information entries)
-        // by their DW_AT_name, DW_comp_dir attribute, and the object files' timestamps.
-        // If the CU DIEs and timestamps are duplicated, the Darwin linker cannot distinguish the DIEs,
-        // and one of the duplicates will be ignored.
-        // As a result, the N_OSO symbol (which points to the object file path) is missing in the final binary,
-        // and dsymutil fails to link some debug symbols from object files.
+        // Every source is in a single IR file. The Darwin linker distinguishes
+        // compilation unit DIEs (debugging information entries) by their
+        // DW_AT_name, DW_comp_dir and the timestamps of the object files. When
+        // object files share a source it may ignore one of them: its N_OSO
+        // symbol is missing in the binary, and dsymutil cannot link its symbols.
         // see: https://github.com/scala-native/scala-native/issues/3458#issuecomment-1701036738
-        //
-        // To address this issue, we partition into multiple LLVM IR files per Scala source file originated from.
-        // This will ensure that each LLVM IR file only references a single Scala source file,
-        // which will prevent the Darwin linker failing to generate N_OSO symbols.
-        val llvmIRGenerators = assembly.groupBy(outputFileId).toSeq.map {
-          case (dir, unlowered) =>
+        def byDirectory(defns: Seq[nir.Defn]) =
+          defns.groupBy(outputFileId).map {
+            case (id, defns) => id.hashCode().toHexString -> defns
+          }
+        val groups =
+          // Optimizing LLVM inlines within a file, keep packages together
+          if (config.mode != build.Mode.debug) byDirectory(assembly)
+          else {
+            // Metadata of classes has no source. It stays in one file, as names
+            // of classes are aliases into the class base, see Generate
+            val (sources, others) = assembly.partition { defn =>
+              defn.pos.source.directory.isDefined &&
+              !program.contains(defn.name)
+            }
+            SourceGroups(sources) ++ byDirectory(others)
+          }
+        val llvmIRGenerators = groups.toSeq.map {
+          case (name, unlowered) =>
             Future {
               // The reuse of a file is decided by its lowered definitions
               val lower = definitions()
@@ -375,26 +375,25 @@ object CodeGen {
                 case defn: nir.Defn.Define => lower(defn)
                 case defn                  => defn
               }
-              val hash = dir.hashCode().toHexString
               val extension =
                 ir.ModuleWriter(config.compilerConfig.emitTextualIR)
                   .fileExtension
-              val outFile = outputDirPath.resolve(s"$hash.$extension")
+              val outFile = outputDirPath.resolve(s"$name.$extension")
               val ownerDirectory = outFile.getParent()
 
-              ctx.addEntry(hash, defns)
+              ctx.addEntry(name, defns)
               // Also if the output is missing, e.g. removed by a build in the
               // other format
-              if (ctx.shouldCompile(hash) || !Files.exists(outFile)) {
+              if (ctx.shouldCompile(name) || !Files.exists(outFile)) {
                 val sorted = defns.sortBy(_.name)
                 if (!Files.exists(ownerDirectory))
                   Files.createDirectories(ownerDirectory)
                 Impl(env, sorted, sourceCodeCache, identity)
-                  .gen(hash, outputDir)
+                  .gen(name, outputDir)
               } else {
                 assert(ownerDirectory.toFile.exists())
                 config.logger.debug(
-                  s"Content of directory in $dir has not changed, skiping generation of $hash.$extension"
+                  s"Content of $name.$extension has not changed, skipping its generation"
                 )
                 outFile
               }

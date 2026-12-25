@@ -4,8 +4,15 @@ package codegen
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 
+import scala.concurrent._
+import scala.concurrent.duration._
+
 import org.junit.Assert._
 import org.junit.Test
+
+import scala.scalanative.build.BuildThreads.Implicits.global
+import scala.scalanative.build.{IO, ScalaNative}
+import scala.scalanative.util.Scope
 
 /** Two links of the same program generate the same LLVM IR. */
 class DeterministicCodeGenTest extends CodeGenSpec {
@@ -28,27 +35,42 @@ class DeterministicCodeGenTest extends CodeGenSpec {
         |""".stripMargin
   })
 
-  // The IR files' contents: their names come from the directory of the
-  // sources, which each compilation of the test program writes anew
-  private def generatedIR(textual: Boolean): Seq[String] =
-    codegen("Test", sources, _.withEmitTextualIR(textual)) {
-      case (_, _, files) =>
-        val extension = if (textual) ".ll" else ".bc"
-        assertTrue(
-          files.mkString(", "),
-          files.forall(_.toString.endsWith(extension))
-        )
-        files
-          .map(file =>
-            new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1)
-          )
-          .sorted
+  // Sources are assigned to IR files by path: compiled once, linked twice
+  private def generatedIR(textual: Boolean): Seq[Seq[String]] =
+    link("Test", sources, _.withBaseName("Test").withEmitTextualIR(textual)) {
+      case (config, _) =>
+        Seq.fill(2) {
+          IO.deleteRecursive(config.workDir)
+          Files.createDirectories(config.workDir)
+          Scope { implicit in =>
+            val files = Await.result(
+              ScalaNative
+                .link(config, ScalaNative.entries(config))
+                .flatMap(ScalaNative.optimize(config, _))
+                .flatMap(ScalaNative.codegen(config, _))
+                .flatMap(Future.sequence(_)),
+              1.minute
+            )
+            val extension = if (textual) ".ll" else ".bc"
+            assertTrue(
+              files.mkString(", "),
+              files.forall(_.toString.endsWith(extension))
+            )
+            files
+              .map(file =>
+                new String(
+                  Files.readAllBytes(file),
+                  StandardCharsets.ISO_8859_1
+                )
+              )
+              .sorted
+          }
+        }
     }
 
   /** The IR of a link, checked equal to that of a second link. */
   private def sameIR(textual: Boolean): Seq[String] = {
-    val first = generatedIR(textual)
-    val second = generatedIR(textual)
+    val Seq(first, second) = generatedIR(textual): @unchecked
     assertEquals("the number of IR files", first.size, second.size)
     val differing = first.zip(second).count { case (a, b) => a != b }
     assertEquals("IR files that differ between two links", 0, differing)

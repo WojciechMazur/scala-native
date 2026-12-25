@@ -20,6 +20,11 @@ sealed abstract class ClassLoader {
    */
   def remembering: ClassLoader = new ClassLoader.Remembering(this)
 
+  /** Whether the class is compiled apart, by a library unit: its methods are
+   *  known by their signatures only, see `ClassLoader.signature`.
+   */
+  def isCompiledApart(cls: nir.Global.Top): Boolean = false
+
 }
 
 object ClassLoader {
@@ -34,6 +39,33 @@ object ClassLoader {
     attrs.isExtern || defn.name.sig.isExtern || attrs.isLinktimeResolved ||
       attrs.inlineHint == nir.Attr.AlwaysInline ||
       (defn.name.sig.isCtor && defn.insts.size == 2)
+  }
+
+  /** `defn` as seen by code compiled apart from it. */
+  private def signature(defn: nir.Defn): nir.Defn = defn match {
+    case defn: nir.Defn.Define if !needsBody(defn) =>
+      defn.copy(insts = Nil)(defn.pos)
+    case defn => defn
+  }
+
+  /** What a program is linked from: its own classes and the signatures of the
+   *  classes `compiledApart`.
+   */
+  private[scalanative] final class OfProgram(
+      underlying: ClassLoader,
+      compiledApart: Set[nir.Global.Top]
+  ) extends ClassLoader {
+    override def isCompiledApart(cls: nir.Global.Top): Boolean =
+      compiledApart.contains(cls)
+    def classesWithEntryPoints: Iterable[nir.Global.Top] =
+      underlying.classesWithEntryPoints
+    def definedServicesProviders
+        : Map[nir.Global.Top, Iterable[nir.Global.Top]] =
+      underlying.definedServicesProviders
+    def load(global: nir.Global.Top): Option[Seq[nir.Defn]] = {
+      val defns = underlying.load(global)
+      if (isCompiledApart(global)) defns.map(_.map(signature)) else defns
+    }
   }
 
   /** What a library unit is compiled from, see `build.units.UnitCompile`: its
@@ -55,13 +87,7 @@ object ClassLoader {
     def load(global: nir.Global.Top): Option[Seq[nir.Defn]] =
       if (owned(global)) underlying.load(global)
       else if (dependencies(global))
-        underlying
-          .load(global)
-          .map(_.map {
-            case defn: nir.Defn.Define if !needsBody(defn) =>
-              defn.copy(insts = Nil)(defn.pos)
-            case defn => defn
-          })
+        underlying.load(global).map(_.map(signature))
       else None
   }
 
@@ -120,7 +146,12 @@ object ClassLoader {
       loaded.computeIfAbsent(global, underlying.load(_))
   }
 
-  final class FromMemory(defns: Seq[nir.Defn]) extends ClassLoader {
+  final class FromMemory(
+      defns: Seq[nir.Defn],
+      compiledApart: Set[nir.Global.Top] = Set.empty
+  ) extends ClassLoader {
+    override def isCompiledApart(cls: nir.Global.Top): Boolean =
+      compiledApart.contains(cls)
 
     private val scopes = {
       val out =

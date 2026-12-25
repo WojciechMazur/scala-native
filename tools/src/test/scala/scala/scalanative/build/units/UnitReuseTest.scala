@@ -277,6 +277,8 @@ object UnitReuseTest {
       main: String = "Main",
       directory: String = "build",
       services: Map[String, String] = Map.empty,
+      // Native code by the module and the file
+      native: Map[(String, String), String] = Map.empty,
       config: NativeConfig => NativeConfig = identity,
       expected: Seq[String] = Seq("5", "baseapp")
   )
@@ -286,7 +288,7 @@ object UnitReuseTest {
       result: Either[Throwable, Path]
   )
 
-  private def withBuilds(body: Builds => Unit): Unit = {
+  private[units] def withBuilds(body: Builds => Unit): Unit = {
     val dir = Files.createTempDirectory("sn-unit-reuse-test")
     try body(new Builds(dir))
     finally IO.deleteRecursive(dir)
@@ -327,11 +329,22 @@ object UnitReuseTest {
       count += 1
       val dep = classesOf("dep", project.dep + salt, Nil)
       val lib = classesOf("lib", project.lib + salt, Seq(dep))
-      val app = classesOf("app", project.app, Seq(dep, lib))
       val unrelated =
         if (project.unrelated.isEmpty) None
         else Some(classesOf("unrelated", project.unrelated, Seq(dep, lib)))
+      val app =
+        classesOf("app", project.app, Seq(dep, lib) ++ unrelated)
       val jars = Files.createDirectories(dir.resolve(s"jars-$count"))
+      project.native.foreach {
+        case ((module, file), code) =>
+          val classes = if (module == "dep") dep else lib
+          IO.write(
+            Files
+              .createDirectories(classes.resolve("scala-native"))
+              .resolve(file),
+            code
+          )
+      }
       def jarOf(name: String, classes: Path) =
         jar(classes, jars.resolve(s"$name.jar"), project.services.get(name))
       val runtime = ScalaNativeBuildInfo.nativeRuntimeClasspath

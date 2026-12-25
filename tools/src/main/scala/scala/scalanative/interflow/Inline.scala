@@ -44,6 +44,8 @@ private[interflow] trait Inline { self: Interflow =>
         }
         def noOpt = defn.attrs.opt == nir.Attr.NoOpt
         def noInline = defn.attrs.inlineHint == nir.Attr.NoInline
+        // Compiled apart, only the signature is known
+        def hasNoBody = defn.insts.isEmpty
         def alwaysInline = defn.attrs.inlineHint == nir.Attr.AlwaysInline
         def hintInline = defn.attrs.inlineHint == nir.Attr.InlineHint
         // The same method called with lambdas of other classes, as in nested
@@ -97,7 +99,7 @@ private[interflow] trait Inline { self: Interflow =>
         }
         lazy val shallNot = {
           def hardLimits =
-            isRecursive || isDenylisted || noInline || isExtern ||
+            hasNoBody || isRecursive || isDenylisted || noInline || isExtern ||
               hasHandlers || stackallocWithHandlers
           def softLimits =
             calleeTooBig || callerTooBig || inlineDepthLimitExceeded || isCold

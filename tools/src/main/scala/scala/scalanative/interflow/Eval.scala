@@ -418,7 +418,8 @@ private[interflow] trait Eval { self: Interflow =>
         // Granular builds: other libraries may add implementations, so only
         // targets that cannot be overridden are known
         val openWorld = objty match {
-          case ExactClassRef(_, _)           => false
+          // Unresolved: only called by the code of a class compiled apart
+          case ExactClassRef(cls, _) => granular && cls.resolve(sig).isEmpty
           case ClassRef(_) if !sig.isVirtual => false
           case ScopeRef(scope) if granular   =>
             cannotBeOverridden(scope, sig).isEmpty
@@ -1237,8 +1238,11 @@ private[interflow] trait Eval { self: Interflow =>
         visiting = clsName :: visiting
 
         val init = clsName.member(nir.Sig.Ctor(Seq.empty))
+        // The constructor of a module compiled apart may do anything
+        def isCompiledApart = maybeOriginal(init).exists(_.insts.isEmpty)
         val isPure =
-          !shallVisit(init) ||
+          if (!shallVisit(init)) !isCompiledApart
+          else
             visitDuplicate(init, argumentTypes(init)).fold(false)(
               isPureModuleCtor
             )

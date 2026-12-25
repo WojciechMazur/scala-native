@@ -10,9 +10,14 @@ import scala.concurrent.duration.Duration
 import scala.concurrent.{Await, ExecutionContext, Future}
 
 import scala.scalanative.build.store.{ActionKey, BuildCache, Digest}
+import scala.scalanative.codegen.ExcludedMethods
+import scala.scalanative.codegen.ExcludedMethods.{
+  isMethod, referencesOf, withTraps
+}
 import scala.scalanative.codegen.llvm.CodeGen
 import scala.scalanative.linker.{
-  ClassLoader, LinktimeIntrinsicCallsResolver, Reach, ReachabilityAnalysis
+  ClassLoader, LinkedEnums, LinktimeIntrinsicCallsResolver, Reach,
+  ReachabilityAnalysis
 }
 
 /** What a compiled library unit provides to programs and dependent units.
@@ -30,6 +35,12 @@ import scala.scalanative.linker.{
  *    libraries of every `@link` of the unit
  *  @param linkCppRuntime
  *    whether the unit needs the C++ runtime
+ *  @param defines
+ *    names of every `@define` of the unit
+ *  @param dynsigs
+ *    signatures of the structural calls of the unit
+ *  @param enums
+ *    enum classes of the unit, see `linker.LinkedEnums`
  */
 private[scalanative] final case class UnitManifest(
     exports: Set[nir.Global],
@@ -37,9 +48,31 @@ private[scalanative] final case class UnitManifest(
     excluded: Map[nir.Global, String],
     externs: Set[String],
     links: Set[String] = Set.empty,
-    linkCppRuntime: Boolean = false
+    linkCppRuntime: Boolean = false,
+    defines: Set[String] = Set.empty,
+    dynsigs: Set[nir.Sig] = Set.empty,
+    enums: Set[nir.Global.Top] = Set.empty
 ) {
   def defined: Set[nir.Global] = exports ++ hidden
+
+  /** Classes compiled in the unit, or left out of it. Not the array classes, no
+   *  unit owns them.
+   */
+  lazy val classes: Set[nir.Global.Top] =
+    (defined.iterator ++ excluded.keysIterator)
+      .filterNot(UnitCompile.isArrayClass)
+      .map(_.top)
+      .toSet
+
+  /** Public methods by the signature structural calls find them with. */
+  lazy val methodsByDynsig: Map[nir.Sig, Seq[nir.Global.Member]] =
+    exports.toSeq
+      .collect {
+        case name @ nir.Global.Member(_, sig)
+            if sig.isMethod && !sig.isStatic =>
+          name
+      }
+      .groupBy(_.sig.toProxy)
 
   /** Changes only when what dependants may refer to changes. Not with the array
    *  classes: dependants define the ones they use themselves.
@@ -62,8 +95,11 @@ private[scalanative] final case class UnitManifest(
     val externLines = externs.toSeq.sorted.map(symbol => s"extern\t$symbol")
     val linkLines = links.toSeq.sorted.map(name => s"link\t$name") ++
       (if (linkCppRuntime) Seq("cpp") else Nil)
+    val defineLines = defines.toSeq.sorted.map(name => s"define\t$name")
+    val dynsigLines = dynsigs.toSeq.map(sig => s"dynsig\t${sig.mangle}").sorted
     (lines("export", exports) ++ lines("hidden", hidden) ++ excludedLines ++
-      externLines ++ linkLines).mkString("", "\n", "\n")
+      externLines ++ linkLines ++ defineLines ++ dynsigLines ++
+      lines("enum", enums.toSet[nir.Global])).mkString("", "\n", "\n")
   }
 }
 
@@ -74,6 +110,9 @@ private[scalanative] object UnitManifest {
     val excluded = Map.newBuilder[nir.Global, String]
     val externs = Set.newBuilder[String]
     val links = Set.newBuilder[String]
+    val defines = Set.newBuilder[String]
+    val dynsigs = Set.newBuilder[nir.Sig]
+    val enums = Set.newBuilder[nir.Global.Top]
     var linkCppRuntime = false
     text.split('\n').foreach { line =>
       line.split('\t') match {
@@ -86,7 +125,11 @@ private[scalanative] object UnitManifest {
         case Array("extern", symbol) => externs += symbol
         case Array("link", name)     => links += name
         case Array("cpp")            => linkCppRuntime = true
-        case _                       => ()
+        case Array("define", name)   => defines += name
+        case Array("dynsig", sig)    => dynsigs += new nir.Sig(sig)
+        case Array("enum", name)     =>
+          enums += nir.Unmangle.unmangleGlobal(name).top
+        case _ => ()
       }
     }
     UnitManifest(
@@ -95,7 +138,10 @@ private[scalanative] object UnitManifest {
       excluded.result(),
       externs.result(),
       links.result(),
-      linkCppRuntime
+      linkCppRuntime,
+      defines.result(),
+      dynsigs.result(),
+      enums.result()
     )
   }
 }
@@ -160,7 +206,7 @@ private[scalanative] object UnitCompile {
       manifest
     }
   }
-  final val FormatVersion = 17
+  final val FormatVersion = 18
 
   /** Compiles the library units of `partition`, dependencies first, as stored
    *  actions. Returns them by index in the partition, library units only.
@@ -574,7 +620,7 @@ private[scalanative] object UnitCompile {
         meta,
         config.logger
       )
-    val env = lowered ++ declarations :+ ExcludedMethodTrap
+    val env = lowered ++ declarations :+ ExcludedMethods.Trap
     val ignored = exclusionsOf(config, lowered.filter(isOwned))
     val failed = unanalyzed.map { case (n, r) => n -> s"unanalyzed, $r" } ++
       unlowered.map { case (n, r) => n -> s"cannot be lowered: $r" } ++
@@ -692,7 +738,13 @@ private[scalanative] object UnitCompile {
       excluded,
       externs,
       analysis.links.map(_.name).toSet,
-      analysis.linkCppRuntime
+      analysis.linkCppRuntime,
+      analysis.preprocessorDefinitions.map(_.name).toSet,
+      analysis.dynsigs.toSet,
+      LinkedEnums
+        .linked(analysis)
+        .collect { case (cls, values) if kept.contains(values) => cls }
+        .toSet
     )
   }
 
@@ -813,18 +865,6 @@ private[scalanative] object UnitCompile {
       trapped: Map[nir.Global, Set[nir.Global]]
   )
 
-  /** Called instead of excluded methods, see excludedMethod.c */
-  private val ExcludedMethodTrap: nir.Defn.Declare = {
-    implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
-    nir.Defn.Declare(
-      nir.Attrs.None.withIsExtern(true),
-      nir.Global
-        .Top("__")
-        .member(nir.Sig.Extern("scalanative_excluded_method")),
-      nir.Type.Function(Nil, nir.Type.Unit)
-    )
-  }
-
   /** Which definitions of the unit are compiled into it, and which are left
    *  out. `failed` definitions cannot be compiled, `unknown` symbols are
    *  missing or unsupported. A definition referring to an excluded or missing
@@ -840,6 +880,8 @@ private[scalanative] object UnitCompile {
       owners: Map[nir.Global.Top, Int]
   ): Partition = {
     val byName = env.map(defn => defn.name -> defn).toMap
+    def isMetadata(name: nir.Global) =
+      byName.get(name).exists(ExcludedMethods.isMetadata)
     // Declared C functions are provided by native code
     def isExtern(name: nir.Global) = byName.get(name).exists {
       case defn: nir.Defn.Declare =>
@@ -863,20 +905,6 @@ private[scalanative] object UnitCompile {
       else if (isExtern(ref)) true
       // Symbols of no class are generated once per program
       else ownerOf(owners, ref.top).isEmpty
-    // Tables of the class, not generated code such as module accessors
-    def isMetadata(name: nir.Global) = name match {
-      case nir.Global.Member(_, sig) =>
-        sig.unmangled.isInstanceOf[nir.Sig.Generated] &&
-          byName.get(name).exists {
-            case _: nir.Defn.Var | _: nir.Defn.Const => true
-            case _                                   => false
-          }
-      case _ => false
-    }
-    def isMethod(name: nir.Global) = name match {
-      case nir.Global.Member(_, sig) => sig.isMethod || sig.isCtor
-      case _                         => false
-    }
     var changed = true
     while (changed) {
       changed = false
@@ -927,26 +955,6 @@ private[scalanative] object UnitCompile {
       }
     }
     others ++ arrays.filter(name => used.contains(name.top))
-  }
-
-  private def withTraps(defn: nir.Defn, methods: Set[nir.Global]): nir.Defn = {
-    def rewrite(value: nir.Val): nir.Val = value match {
-      case nir.Val.Global(name, _) if methods.contains(name) =>
-        nir.Val.Global(ExcludedMethodTrap.name, nir.Type.Ptr)
-      case nir.Val.StructValue(values) =>
-        nir.Val.StructValue(values.map(rewrite))
-      case nir.Val.ArrayValue(ty, values) =>
-        nir.Val.ArrayValue(ty, values.map(rewrite))
-      case nir.Val.Const(value) => nir.Val.Const(rewrite(value))
-      case value                => value
-    }
-    defn match {
-      case defn @ nir.Defn.Var(attrs, name, ty, rhs) =>
-        nir.Defn.Var(attrs, name, ty, rewrite(rhs))(defn.pos)
-      case defn @ nir.Defn.Const(attrs, name, ty, rhs) =>
-        nir.Defn.Const(attrs, name, ty, rewrite(rhs))(defn.pos)
-      case defn => defn
-    }
   }
 
   /** Constructors of classes standing for primitive or struct types, such as
@@ -1046,21 +1054,6 @@ private[scalanative] object UnitCompile {
       }
     }
     visible.toSet
-  }
-
-  private def referencesOf(defn: nir.Defn): Set[nir.Global] = {
-    val found = mutable.HashSet.empty[nir.Global]
-    val traverse = new nir.Traverse {
-      override def onVal(value: nir.Val): Unit = {
-        value match {
-          case nir.Val.Global(name, _) if name != defn.name => found += name
-          case _                                            => ()
-        }
-        super.onVal(value)
-      }
-    }
-    traverse.onDefn(defn)
-    found.toSet
   }
 
   private def describe(unit: BuildUnit): String =

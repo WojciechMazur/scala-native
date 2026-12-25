@@ -27,11 +27,14 @@ object CodeGen {
    *
    *  @param provided
    *    definitions compiled apart, by library units: they are only declared
+   *  @param excluded
+   *    definitions left out of library units, see [[ExcludedMethods]]
    */
   def apply(
       config: build.Config,
       analysis: ReachabilityAnalysis.Result,
-      provided: Set[nir.Global] = Set.empty
+      provided: Set[nir.Global] = Set.empty,
+      excluded: Map[nir.Global, String] = Map.empty
   )(implicit
       ec: ExecutionContext
   ): Future[IRGenerators] = {
@@ -50,7 +53,8 @@ object CodeGen {
 
     val generated = Generate(encodedMainClass(config), defns ++ proxies)
     val embedded = ResourceEmbedder(config)
-    val input = declareProvided(generated, provided) ++ embedded
+    val apart = provided ++ excluded.keySet
+    val input = declareProvided(generated, apart) ++ embedded
     // Definitions that exist once per program, emitted apart from library code
     // in granular builds
     val program: Set[nir.Global] =
@@ -72,10 +76,14 @@ object CodeGen {
             val (declarations, _) = declareMissing(analysis, lowered, lowered)
             emit(
               config,
-              lowered.filterNot(isProvided(_, provided)),
+              ExcludedMethods.link(
+                analysis,
+                lowered.filterNot(isProvided(_, apart)),
+                excluded
+              ),
               lowerDefinitions = false,
               program,
-              references = lowered ++ declarations
+              references = lowered ++ declarations :+ ExcludedMethods.Trap
             )
           }
         }

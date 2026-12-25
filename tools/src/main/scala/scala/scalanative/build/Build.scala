@@ -154,52 +154,75 @@ object Build {
       // unless multithreading is disabled, whether a program uses them or not
       if (usesUnits(config) && config.compilerConfig.multithreading.isEmpty)
         config = config.withCompilerConfig(_.withMultithreading(true))
-      def linkNIRForEntries = ScalaNative.link(config, entries(config))
-
-      linkNIRForEntries
-        .flatMap { linkerResult =>
-          val (updatedConfig, needsToReload) =
-            postReachabilityAnalysisConfigUpdate(config, linkerResult)
-          config = updatedConfig
-          if (needsToReload) linkNIRForEntries
-          else Future.successful(linkerResult)
+      Future(compileUnits(config))
+        .flatMap(buildProgram(initialConfig, config, _))
+        .map {
+          case (finalConfig, artifact) =>
+            dumpUserConfigHash(finalConfig)
+            artifact
         }
-        .flatMap(optimize(config, _))
-        .flatMap { linkerResult =>
-          val units = compileUnits(config)
-          checkExclusions(units, linkerResult)
-          val provided = units.flatMap(_.manifest.defined).toSet
-          ScalaNative
-            .codegen(config, linkerResult, provided)
-            .flatMap { irGenerators =>
-              compile(config, linkerResult, irGenerators, units)
-            }
-            .map { objects =>
-              val linked = units.filter(_.manifest.exports.nonEmpty)
-              val libraries = linked.flatMap(_.library)
-              if (libraries.nonEmpty) {
-                val artifact =
-                  link(config, linkerResult, objects, libraries = libraries)
-                // For build tools keeping the artifact, see BuildPlan. They
-                // may leave sources, only found in debug information, out
-                Seq(initialConfig, initialConfig.withSourcesClassPath(Nil))
-                  .map(config => plan(config))
-                  .map(plan => plan.outputKey -> plan)
-                  .toMap
-                  .values
-                  .foreach(_.recordLibraries(libraries))
-                artifact
-              } else {
-                // Dependent units first, for linkers resolving in one pass
-                val archives = linked.reverse.map(_.archive)
-                val weakSymbols = units.flatMap(_.manifest.externs).distinct
-                link(config, linkerResult, objects, archives, weakSymbols)
-              }
-            }
-            .map(artifact => postProcess(config, artifact))
-        }
-        .andThen { case Success(_) => dumpUserConfigHash(config) }
     }
+  }
+
+  /** Builds the program using the libraries `compiledUnits`. Returns the config
+   *  updated after linking.
+   */
+  private def buildProgram(
+      initialConfig: Config,
+      validatedConfig: Config,
+      compiledUnits: Seq[units.CompiledUnit]
+  )(implicit scope: Scope, ec: ExecutionContext): Future[(Config, Path)] = {
+    var config = validatedConfig
+    val libraries = compiledLibraries(compiledUnits)
+    def linkNIRForEntries = ScalaNative.link(config, entries(config), libraries)
+
+    linkNIRForEntries
+      .flatMap { linkerResult =>
+        val (updatedConfig, needsToReload) =
+          postReachabilityAnalysisConfigUpdate(config, linkerResult)
+        config = updatedConfig
+        if (needsToReload) linkNIRForEntries
+        else Future.successful(linkerResult)
+      }
+      .flatMap(optimize(config, _, libraries))
+      .flatMap { programResult =>
+        val linkerResult = withNativeCode(config, programResult, compiledUnits)
+        ScalaNative
+          .codegen(
+            config,
+            programResult,
+            provided = compiledUnits.flatMap(_.manifest.defined).toSet,
+            excluded = excludedDefinitions(compiledUnits)
+          )
+          .flatMap { irGenerators =>
+            compile(config, linkerResult, irGenerators, compiledUnits)
+          }
+          .map { objects =>
+            val linked = compiledUnits.filter(_.manifest.exports.nonEmpty)
+            val libraries = linked.flatMap(_.library)
+            if (libraries.nonEmpty) {
+              val artifact =
+                link(config, linkerResult, objects, libraries = libraries)
+              // For build tools keeping the artifact, see BuildPlan. They
+              // may leave sources, only found in debug information, out
+              Seq(initialConfig, initialConfig.withSourcesClassPath(Nil))
+                .map(config => plan(config))
+                .map(plan => plan.outputKey -> plan)
+                .toMap
+                .values
+                .foreach(_.recordLibraries(libraries))
+              artifact
+            } else {
+              // Dependent units first, for linkers resolving in one pass
+              val archives = linked.reverse.map(_.archive)
+              val weakSymbols =
+                compiledUnits.flatMap(_.manifest.externs).distinct
+              link(config, linkerResult, objects, archives, weakSymbols)
+            }
+          }
+          .map(artifact => postProcess(config, artifact))
+      }
+      .map(config -> _)
   }
 
   /** Compiles `generatedIR`, which is a sequence of LLVM IR files. */
@@ -317,35 +340,55 @@ object Build {
         finally cache.close()
       }
 
-  /** Reaching a definition left out of a library is an error, as reaching a
-   *  missing symbol is, see `units.UnitCompile`.
-   */
-  private def checkExclusions(
-      compiled: Seq[units.CompiledUnit],
-      analysis: ReachabilityAnalysis.Result
-  ): Unit = {
-    val excluded = compiled.flatMap { unit =>
-      unit.manifest.excluded.map {
-        case (name, reason) => name -> (unit, reason)
-      }
-    }.toMap
-    val reached = analysis.defns.flatMap { defn =>
-      excluded.get(defn.name).map(defn.name -> _)
-    }
-    if (reached.nonEmpty) {
-      val details = reached
-        .sortBy(_._1.mangle)
-        .map {
-          case (name, (unit, reason)) =>
-            val library = unit.unit.entries.map(_._1.getFileName).mkString(", ")
-            s"  ${name.show} in $library: $reason"
-        }
-        .mkString("\n")
-      throw new BuildException(
-        s"Found ${reached.size} definitions left out of libraries compiled apart:\n$details"
+  private def compiledLibraries(
+      compiled: Seq[units.CompiledUnit]
+  ): linker.CompiledLibraries =
+    if (compiled.isEmpty) linker.CompiledLibraries.None
+    else {
+      val manifests = compiled.map(_.manifest)
+      new linker.CompiledLibraries(
+        classes = manifests.flatMap(_.classes).toSet,
+        dynsigs = manifests.flatMap(_.dynsigs).toSet,
+        enums = manifests.flatMap(_.enums).toSet,
+        methodsOf = dynsig =>
+          manifests.flatMap(_.methodsByDynsig.getOrElse(dynsig, Nil))
       )
     }
+
+  /** Archives leave the native code of their libraries to the program, compiled
+   *  for whatever the libraries use.
+   */
+  private def withNativeCode(
+      config: Config,
+      analysis: ReachabilityAnalysis.Result,
+      compiled: Seq[units.CompiledUnit]
+  ): ReachabilityAnalysis.Result = {
+    val manifests = compiled.filter(_.library.isEmpty).map(_.manifest)
+    if (manifests.isEmpty) analysis
+    else
+      analysis.withNativeCode(
+        // Libraries of other platforms are left out, Scala externs being weak
+        links = manifests
+          .flatMap(_.links)
+          .distinct
+          .sorted
+          .filter(LLVM.isLinkable(config, _)),
+        linkCppRuntime = manifests.exists(_.linkCppRuntime),
+        defines = manifests.flatMap(_.defines).distinct
+      )
   }
+
+  /** Definitions left out of `compiled` units, with the library and reason. */
+  private def excludedDefinitions(
+      compiled: Seq[units.CompiledUnit]
+  ): Map[nir.Global, String] =
+    compiled.flatMap { unit =>
+      lazy val library =
+        unit.unit.entries.map(_._1.getFileName).mkString(", ")
+      unit.manifest.excluded.map {
+        case (name, reason) => name -> s"$library: $reason"
+      }
+    }.toMap
 
   private[build] def usesUnits(config: Config): Boolean = {
     val nativeConfig = config.compilerConfig

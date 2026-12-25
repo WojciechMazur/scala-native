@@ -10,12 +10,16 @@ import scala.collection.mutable
  *    produce a result even if referenced symbols are missing or unsupported,
  *    listing them in `Result.unavailable`. Used to compile every definition of
  *    a library, including those no program can link.
+ *  @param libraries
+ *    library units compiled apart. Their code may allocate any of their classes
+ *    and call any method these declare, also on objects of the program.
  */
 private[linker] class Reach(
     protected val config: build.Config,
     entries: Seq[nir.Global],
     protected val loader: ClassLoader,
-    protected val allowUnavailable: Boolean = false
+    protected val allowUnavailable: Boolean = false,
+    libraries: CompiledLibraries = CompiledLibraries.None
 ) extends LinktimeValueResolver
     with LinktimeIntrinsicCallsResolver {
   import Reach._
@@ -45,6 +49,10 @@ private[linker] class Reach(
       pos: nir.SourcePosition
   )
   private val delayedMethods = mutable.Set.empty[DelayedMethod]
+  // Methods that code compiled apart may call, kept by the optimizer
+  private val calledByLibraries = mutable.Set.empty[nir.Global.Member]
+  private val methodsCalledApartOf =
+    mutable.Map.empty[nir.Global.Top, Seq[nir.Sig]]
   private def granular = config.compilerConfig.useGranularBuild
   private val lambdaDescriptors =
     mutable.Map.empty[nir.Global.Top, nir.LambdaDescriptor]
@@ -75,6 +83,22 @@ private[linker] class Reach(
     .get("scala.scalanative.linker.reachStaticConstructors")
     .flatMap(v => build.BooleanOption.tryParse(v).toOption)
     .forall(_ == true)
+
+  locally {
+    implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
+    // The program lists the enums, code of the runtime looks them up
+    if (loader.isCompiledApart(LinkedEnums.Module))
+      loader.load(LinkedEnums.Module).toSeq.flatten.foreach { defn =>
+        if (LinkedEnums.isLookup(defn.name)) reachGlobal(defn.name)
+      }
+    libraries.enums.foreach { cls =>
+      calledByLibraries += LinkedEnums.valuesMethod(cls)
+      reachGlobal(cls)
+    }
+    libraries.dynsigs.toSeq
+      .sortBy(_.mangle)
+      .foreach(reachDynamicMethodTargets(_))
+  }
 
   loader.classesWithEntryPoints.foreach { clsName =>
     if (reachStaticConstructors)
@@ -114,7 +138,8 @@ private[linker] class Reach(
     if (allowUnavailable || (unreachable.isEmpty && unsupported.isEmpty))
       new ReachabilityAnalysis.Result(
         infos = infos,
-        entries = (entries ++ exports.toSeq).distinct,
+        entries = (entries ++ exports.toSeq ++
+          calledByLibraries.toSeq.sorted(nir.Global.globalOrdering)).distinct,
         links = links.toSeq,
         linkCppRuntime = linkCppRuntime,
         preprocessorDefinitions = preprocessorDefinitions.toSeq.sortBy(_.name),
@@ -607,6 +632,41 @@ private[linker] class Reach(
     case _ => ()
   }
 
+  /** The overridable methods that code compiled apart may call on `scope`.
+   *  Libraries leave out methods with missing types in their signatures.
+   */
+  private def methodsCalledApart(scope: ScopeInfo): Seq[nir.Sig] =
+    if (!loader.isCompiledApart(scope.name)) Nil
+    else
+      methodsCalledApartOf.getOrElseUpdate(
+        scope.name,
+        findMethodsCalledApart(scope)
+      )
+
+  private def findMethodsCalledApart(scope: ScopeInfo): Seq[nir.Sig] = {
+    def isKnown(ty: nir.Type): Boolean = ty match {
+      case nir.Type.Ref(name, _, _) =>
+        lookup(name, ignoreIfUnavailable = true).isDefined
+      case nir.Type.Array(ty, _) => isKnown(ty)
+      case _                     => true
+    }
+    def hasKnownTypes(sig: nir.Sig) = sig.unmangled match {
+      case nir.Sig.Method(_, types, _) => types.forall(isKnown)
+      case _                           => true
+    }
+    loaded(scope.name).valuesIterator
+      .collect {
+        case defn @ (_: nir.Defn.Define | _: nir.Defn.Declare) => defn.name
+      }
+      .collect {
+        case nir.Global.Member(_, sig)
+            if sig.isMethod && !sig.isStatic && !sig.isPrivate &&
+              hasKnownTypes(sig) =>
+          sig
+      }
+      .toSeq
+  }
+
   def reachAllocation(
       info: Class
   )(implicit srcPosition: nir.SourcePosition): Unit =
@@ -624,23 +684,26 @@ private[linker] class Reach(
       // calls on all transitive parents.
       val calls = mutable.Set.empty[nir.Sig]
       calls ++= info.calls
+      val callsApart = mutable.Set.empty[nir.Sig]
       def loopParent(parentInfo: Class): Unit = {
         calls ++= parentInfo.calls
+        // Units provide the metadata of their own classes
+        if (!info.isCompiledApart) callsApart ++= methodsCalledApart(parentInfo)
         parentInfo.parent.foreach(loopParent)
         parentInfo.traits.foreach(loopTraits)
       }
       def loopTraits(traitInfo: Trait): Unit = {
         calls ++= traitInfo.calls
+        if (!info.isCompiledApart) callsApart ++= methodsCalledApart(traitInfo)
         traitInfo.traits.foreach(loopTraits)
       }
       info.parent.foreach(loopParent)
       info.traits.foreach(loopTraits)
-      calls.foreach { sig =>
-        def respondImpl = info.responds.get(sig)
-        def defaultImpl = info.defaultResponds.get(sig)
-        respondImpl
-          .orElse(defaultImpl)
-          .foreach(reachGlobal)
+      (calls ++ callsApart).foreach { sig =>
+        info.resolve(sig).foreach { impl =>
+          reachGlobal(impl)
+          if (callsApart.contains(sig)) calledByLibraries += impl
+        }
       }
 
       // 1. Handle all dynamic methods on this class.
@@ -841,11 +904,13 @@ private[linker] class Reach(
       name,
       parent.map(classInfoOrObject),
       traits.flatMap(traitInfo),
-      isModule = false
+      isModule = false,
+      isCompiledApart = loader.isCompiledApart(name)
     )
     newInfo(info)
     reachAttrs(attrs)
     reachExported(name)
+    if (info.isCompiledApart && !attrs.isAbstract) reachAllocation(info)
     if (parent.contains(LinkedEnums.EnumClass)) onEnumClass(name)
     if (info.isSyntheticArray) info.arrayElement.foreach(reachType)
   }
@@ -853,17 +918,18 @@ private[linker] class Reach(
   def reachModule(defn: nir.Defn.Module): Unit = {
     val nir.Defn.Module(attrs, name, parent, traits) = defn
     implicit val pos: nir.SourcePosition = defn.pos
-    newInfo(
-      new Class(
-        attrs,
-        name,
-        parent.map(classInfoOrObject),
-        traits.flatMap(traitInfo),
-        isModule = true
-      )
+    val info = new Class(
+      attrs,
+      name,
+      parent.map(classInfoOrObject),
+      traits.flatMap(traitInfo),
+      isModule = true,
+      isCompiledApart = loader.isCompiledApart(name)
     )
+    newInfo(info)
     reachAttrs(attrs)
     reachExported(name)
+    if (info.isCompiledApart && !attrs.isAbstract) reachAllocation(info)
   }
 
   def reachAttrs(attrs: nir.Attrs): Unit = {
@@ -1129,7 +1195,7 @@ private[linker] class Reach(
       desc: nir.LambdaDescriptor,
       cls: nir.Global.Top
   )(implicit srcPosition: nir.SourcePosition): Unit =
-    if (allowUnavailable)
+    if (granular)
       (desc.sam +: desc.bridges).foreach(sig => reachGlobal(cls.member(sig)))
 
   /** The synthesized class of a lambda is emitted with the code of its owner */
@@ -1228,7 +1294,12 @@ private[linker] class Reach(
           if (!scope.calls.contains(sig)) {
             scope.calls += sig
             track(name.member(sig))
-            val targets = scope.targets(sig)
+            // Instances of classes compiled apart may come from their units
+            val inherited = scope match {
+              case cls: Class if cls.isCompiledApart => cls.resolve(sig)
+              case _                                 => None
+            }
+            val targets = scope.targets(sig) ++ inherited
             if (targets.nonEmpty) targets.foreach(reachGlobal)
             else {
               // At this stage we cannot tell if method target is not defined or not yet reached
@@ -1246,6 +1317,11 @@ private[linker] class Reach(
   )(implicit srcPosition: nir.SourcePosition) = {
     if (!dynsigs.contains(dynsig)) {
       dynsigs += dynsig
+      libraries.methodsOf(dynsig).foreach { impl =>
+        dynimpls += impl
+        reachGlobal(impl.owner)
+        reachGlobal(impl)
+      }
       if (dyncandidates.contains(dynsig)) {
         dyncandidates(dynsig).foreach { impl =>
           dynimpls += impl
@@ -1514,9 +1590,11 @@ private[scalanative] object Reach {
       config: build.Config,
       entries: Seq[nir.Global],
       loader: ClassLoader,
-      allowUnavailable: Boolean = false
+      allowUnavailable: Boolean = false,
+      libraries: CompiledLibraries = CompiledLibraries.None
   ): ReachabilityAnalysis = {
-    val reachability = new Reach(config, entries, loader, allowUnavailable)
+    val reachability =
+      new Reach(config, entries, loader, allowUnavailable, libraries)
     reachability.process()
     reachability.processDelayed()
     reachability.checkIncompleteTargets()

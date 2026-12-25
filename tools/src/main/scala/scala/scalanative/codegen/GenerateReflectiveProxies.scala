@@ -178,7 +178,12 @@ private[codegen] object GenerateReflectiveProxies {
     val result = mutable.UnrolledBuffer.empty[nir.Defn.Define]
     defns.foreach {
       case defn: nir.Defn.Define =>
-        if (toProxy.contains(defn.name)) {
+        // Structs are passed by value, never as objects to call
+        def hasObjectReceiver = defn.ty match {
+          case nir.Type.Function((_: nir.Type.RefKind) +: _, _) => true
+          case _                                                => false
+        }
+        if (toProxy.contains(defn.name) && hasObjectReceiver) {
           result += genReflProxy(defn, withPositions)
         }
       case _ =>

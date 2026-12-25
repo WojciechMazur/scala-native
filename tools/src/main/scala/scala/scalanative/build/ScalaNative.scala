@@ -12,7 +12,7 @@ import scala.scalanative.codegen.PlatformInfo
 import scala.scalanative.codegen.llvm.CodeGen
 import scala.scalanative.interflow.Interflow
 import scala.scalanative.linker.{
-  Link, LinkingException, Reach, ReachabilityAnalysis
+  CompiledLibraries, Link, LinkingException, Reach, ReachabilityAnalysis
 }
 import scala.scalanative.util.Scope
 
@@ -35,6 +35,17 @@ private[scalanative] object ScalaNative {
   def link(config: Config, entries: Seq[nir.Global])(implicit
       scope: Scope,
       ec: ExecutionContext
+  ): Future[ReachabilityAnalysis.Result] =
+    link(config, entries, CompiledLibraries.None)
+
+  /** Links the program with `libraries` compiled apart. */
+  def link(
+      config: Config,
+      entries: Seq[nir.Global],
+      libraries: CompiledLibraries
+  )(implicit
+      scope: Scope,
+      ec: ExecutionContext
   ): Future[ReachabilityAnalysis.Result] = withReachabilityPostprocessing(
     config,
     stage = "classloading",
@@ -46,7 +57,7 @@ private[scalanative] object ScalaNative {
         .getOrElse("detect")
       val linkingMsg = s"Linking (multithreadingEnabled=${mtSupport})"
       config.logger.time(linkingMsg) {
-        Link(config, entries)
+        Link(config, entries, libraries)
       }
     }
   )
@@ -54,7 +65,14 @@ private[scalanative] object ScalaNative {
   /** Optimizer high-level NIR under closed-world assumption. */
   def optimize(config: Config, analysis: ReachabilityAnalysis.Result)(implicit
       ec: ExecutionContext
-  ): Future[ReachabilityAnalysis.Result] = {
+  ): Future[ReachabilityAnalysis.Result] =
+    optimize(config, analysis, CompiledLibraries.None)
+
+  def optimize(
+      config: Config,
+      analysis: ReachabilityAnalysis.Result,
+      libraries: CompiledLibraries
+  )(implicit ec: ExecutionContext): Future[ReachabilityAnalysis.Result] = {
     import config.logger
     if (config.compilerConfig.optimize)
       logger.timeAsync(s"Optimizing (${config.mode} mode)") {
@@ -70,7 +88,7 @@ private[scalanative] object ScalaNative {
           val declarations = analysis.declarations
           Interflow
             .optimize(config, analysis)
-            .map(Link(config, entries, _))
+            .map(Link(config, entries, _, libraries))
             .map {
               case result: ReachabilityAnalysis.Result
                   if config.compilerConfig.useGranularBuild =>
@@ -227,7 +245,8 @@ private[scalanative] object ScalaNative {
   def codegen(
       config: Config,
       analysis: ReachabilityAnalysis.Result,
-      provided: Set[nir.Global] = Set.empty
+      provided: Set[nir.Global] = Set.empty,
+      excluded: Map[nir.Global, String] = Map.empty
   )(implicit
       ec: ExecutionContext
   ): Future[CodeGen.IRGenerators] = {
@@ -235,7 +254,7 @@ private[scalanative] object ScalaNative {
       if (config.compilerConfig.sourceLevelDebuggingConfig.enabled)
         " (with debug metadata)"
       else ""
-    val codeGen = CodeGen(config, analysis, provided)
+    val codeGen = CodeGen(config, analysis, provided, excluded)
     config.logger.timeAsync(s"Generating intermediate code$withMetadata") {
       codeGen
         .flatMap(Future.sequence(_))

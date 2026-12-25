@@ -110,7 +110,8 @@ final class Class(
     val name: nir.Global.Top,
     val parent: Option[Class],
     val traits: Seq[Trait],
-    val isModule: Boolean
+    val isModule: Boolean,
+    val isCompiledApart: Boolean = false
 )(implicit val position: nir.SourcePosition)
     extends ScopeInfo {
   val implementors = mutable.SortedSet[Class](this)
@@ -136,8 +137,12 @@ final class Class(
    */
   def hasRuntimeSubclasses: Boolean = name == nir.Rt.ObjectArray.name
 
-  /** Whether every instance of this class has exactly this class. */
-  def isLeaf: Boolean = subclasses.isEmpty && !hasRuntimeSubclasses
+  /** Whether every instance of this class has exactly this class. Classes
+   *  compiled apart may have subclasses the program does not reach.
+   */
+  def isLeaf: Boolean =
+    subclasses.isEmpty && !hasRuntimeSubclasses &&
+      (!isCompiledApart || attrs.isFinal)
 
   lazy val fields: Seq[Field] = {
     val out = mutable.UnrolledBuffer.empty[Field]
@@ -330,6 +335,28 @@ object ReachabilityAnalysis {
           others ++ last
         }
       )
+
+    /** The same result, also needing the native code of library units. */
+    private[scalanative] def withNativeCode(
+        links: Seq[String],
+        linkCppRuntime: Boolean,
+        defines: Seq[String]
+    ): Result = new Result(
+      infos = infos,
+      entries = entries,
+      links = (this.links ++ links.map(nir.Attr.Link(_))).distinct,
+      linkCppRuntime = this.linkCppRuntime || linkCppRuntime,
+      preprocessorDefinitions =
+        (preprocessorDefinitions ++ defines.map(nir.Attr.Define(_))).distinct
+          .sortBy(_.name),
+      defns = defns,
+      dynsigs = dynsigs,
+      dynimpls = dynimpls,
+      resolvedVals = resolvedVals,
+      foundServiceProviders = foundServiceProviders,
+      declarations = declarations,
+      unavailable = unavailable
+    )
 
     /** The same result with other definitions. */
     private[scalanative] def withDefns(defns: Seq[nir.Defn]): Result =

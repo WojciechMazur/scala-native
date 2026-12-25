@@ -91,10 +91,16 @@ private[build] object BuildPlan {
           )
         ),
         "classpath" -> Digest.of(classpath.map(_._2.toString).mkString("\n")),
+        // By position: the digests tell what the entries are
+        "module" -> Digest.of(
+          canonical(classpath.map {
+            case (entry, _) => config.moduleClassPath.contains(entry)
+          })
+        ),
         "sources" -> Digest.of(sources.map(_._2.toString).mkString("\n"))
       ) ++ libraryDir.map(dir => "libraries" -> Digest.of(dir.toString))
       val key = inputs
-        .foldLeft(ActionKey.builder("artifact", version = 1)) {
+        .foldLeft(ActionKey.builder("artifact", version = 2)) {
           case (builder, (name, digest)) => builder.add(name, digest)
         }
         .result()

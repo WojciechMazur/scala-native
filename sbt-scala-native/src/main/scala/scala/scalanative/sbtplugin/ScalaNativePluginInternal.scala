@@ -158,12 +158,14 @@ object ScalaNativePluginInternal {
       mainClass: Option[String],
       testConfig: Boolean,
       classpath: Seq[Path],
+      moduleClassPath: Seq[Path],
       sourcesClassPath: Seq[Path],
       nativeLogger: build.Logger
   ): build.Config =
     build.Config.empty
       .withLogger(nativeLogger)
       .withClassPath(classpath)
+      .withModuleClassPath(moduleClassPath)
       .withSourcesClassPath(sourcesClassPath)
       .withBaseDir(baseDir)
       .withModuleName(moduleName)
@@ -199,6 +201,7 @@ object ScalaNativePluginInternal {
       val config = linkConfig(
         nativeConfig = (linkKey / nativeConfig).value,
         classpath = PluginCompat.toNioPaths(fullClasspath.value),
+        moduleClassPath = PluginCompat.toNioPaths(exportedProducts.value),
         // Sources follow from the dependencies on the classpath
         sourcesClassPath = Nil,
         nativeLogger = streams.value.log.toLogger,
@@ -234,6 +237,7 @@ object ScalaNativePluginInternal {
       val sbtLogger = streams.value.log
       val nativeLogger = sbtLogger.toLogger
       val classpath = PluginCompat.toNioPaths(fullClasspath.value)
+      val moduleClassPath = PluginCompat.toNioPaths(exportedProducts.value)
       val userConfig = (linkKey / nativeConfig).value
       val resolution = dependencyResolution.value
       val externalClasspath = externalDependencyClasspath.value
@@ -251,6 +255,7 @@ object ScalaNativePluginInternal {
           linkConfig(
             nativeConfig = userConfig,
             classpath = classpath,
+            moduleClassPath = moduleClassPath,
             sourcesClassPath = sourcesClassPath,
             nativeLogger = nativeLogger,
             mainClass = mainClass,

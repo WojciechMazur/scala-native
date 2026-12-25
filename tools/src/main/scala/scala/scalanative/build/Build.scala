@@ -383,8 +383,7 @@ object Build {
       compiled: Seq[units.CompiledUnit]
   ): Map[nir.Global, String] =
     compiled.flatMap { unit =>
-      lazy val library =
-        unit.unit.entries.map(_._1.getFileName).mkString(", ")
+      lazy val library = units.UnitCompile.describe(unit.unit)
       unit.manifest.excluded.map {
         case (name, reason) => name -> s"$library: $reason"
       }

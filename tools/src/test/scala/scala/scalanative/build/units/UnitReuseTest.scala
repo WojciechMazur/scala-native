@@ -178,6 +178,27 @@ class UnitReuseTest {
   }
 
   // The first entry of the classpath defining a class wins
+  @Test def modulesOfTheBuildAreReused(): Unit = withBuilds { builds =>
+    import builds._
+    val modules = initial.copy(asModules = true)
+    assertCompiled(modules, "dep", "lib")
+    assertCompiled(modules.copy(app = app + "\nclass Edited"))
+    assertCompiled(
+      modules.copy(dep =
+        dep.replace("def body(): Int = 1", "def body(): Int = 0 + 1.hashCode")
+      ),
+      "dep"
+    )
+    // A method classes of `lib` inherit
+    assertCompiled(
+      modules.copy(dep =
+        dep.replace("class Base {", "class Base { def inherited = 1;")
+      ),
+      "dep",
+      "lib"
+    )
+  }
+
   @Test def shadowedClassesAreNotCompiled(): Unit = withBuilds { builds =>
     import builds._
     assertCompiled(initial, "dep", "lib")
@@ -277,6 +298,8 @@ object UnitReuseTest {
       main: String = "Main",
       directory: String = "build",
       services: Map[String, String] = Map.empty,
+      // The dependencies are modules of the build, compiled to directories
+      asModules: Boolean = false,
       // Native code by the module and the file
       native: Map[(String, String), String] = Map.empty,
       config: NativeConfig => NativeConfig = identity,
@@ -346,7 +369,9 @@ object UnitReuseTest {
           )
       }
       def jarOf(name: String, classes: Path) =
-        jar(classes, jars.resolve(s"$name.jar"), project.services.get(name))
+        if (project.asModules) classes
+        else
+          jar(classes, jars.resolve(s"$name.jar"), project.services.get(name))
       val runtime = ScalaNativeBuildInfo.nativeRuntimeClasspath
         .split(File.pathSeparator)
         .filter(_.nonEmpty)
@@ -361,6 +386,8 @@ object UnitReuseTest {
         val services = Files.createDirectories(app.resolve("META-INF/services"))
         IO.write(services.resolve("dep.Service"), provider)
       }
+      def modulesByName(name: String): Option[String] =
+        Map("dep" -> dep, "lib" -> lib).get(name).map(_.toString)
       val compiled = mutable.Set.empty[String]
       val logger = Logger(
         _ => (),
@@ -369,7 +396,10 @@ object UnitReuseTest {
           if (message.startsWith("Reaching unit "))
             compiled.synchronized {
               compiled ++= Seq("dep", "lib", "unrelated")
-                .filter(name => message.contains(s"$name.jar"))
+                .filter { name =>
+                  message.contains(s"$name.jar") ||
+                  modulesByName(name).exists(message.contains(_))
+                }
             }
         },
         _ => (),
@@ -379,6 +409,7 @@ object UnitReuseTest {
         .withBaseDir(dir.resolve(project.directory))
         .withModuleName(project.directory)
         .withClassPath(classpath :+ app)
+        .withModuleClassPath(if (project.asModules) Seq(app) else Nil)
         .withMainClass(Some(project.main))
         .withCompilerConfig(
           project.config(

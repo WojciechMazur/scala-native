@@ -222,7 +222,7 @@ private[scalanative] object UnitCompile {
     partition.zipWithIndex.foreach {
       // Entries without Scala Native classes of their own need no library
       case (unit, index)
-          if isLibrary(unit) && owned(unit, index, owners).nonEmpty =>
+          if isLibrary(config, unit) && owned(unit, index, owners).nonEmpty =>
         val dependencies = transitiveDependencies(partition, index)
         // Dependencies outside libraries are never compiled apart
         if (dependencies.forall(compiled.contains))
@@ -240,11 +240,17 @@ private[scalanative] object UnitCompile {
     compiled.toMap
   }
 
-  /** Units made only of jars, the classpath entries that do not change while
-   *  developing an application.
+  /** Units without code of the linked module, the one being edited. When it is
+   *  not known, units made only of jars.
    */
-  def isLibrary(unit: BuildUnit): Boolean =
-    unit.entries.forall { case (entry, _) => Files.isRegularFile(entry) }
+  def isLibrary(config: Config, unit: BuildUnit): Boolean = {
+    val module = config.moduleClassPath
+    unit.entries.forall {
+      case (entry, _) =>
+        if (module.isEmpty) Files.isRegularFile(entry)
+        else !module.contains(entry)
+    }
+  }
 
   /** The unit of each class: the first entry of `classpath` defining a class
    *  owns it, as when linking.
@@ -337,6 +343,7 @@ private[scalanative] object UnitCompile {
     }
     config
       .withClassPath(entries)
+      .withModuleClassPath(Nil)
       .withSourcesClassPath(sources)
       .withCompilerConfig { c =>
         c.withServiceProviders(services.map {
@@ -1056,6 +1063,13 @@ private[scalanative] object UnitCompile {
     visible.toSet
   }
 
-  private def describe(unit: BuildUnit): String =
-    unit.entries.map(_._1.getFileName.toString).mkString(", ")
+  /** The entries of `unit`: jars by name, directories are all called alike. */
+  def describe(unit: BuildUnit): String =
+    unit.entries
+      .map {
+        case (entry, _) =>
+          if (Files.isDirectory(entry)) entry.toString
+          else entry.getFileName.toString
+      }
+      .mkString(", ")
 }

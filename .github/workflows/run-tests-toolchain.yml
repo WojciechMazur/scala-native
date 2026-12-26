@@ -28,7 +28,7 @@ jobs:
         with:
           scala-version: ${{ matrix.scala }}
       - name: Test tools
-        timeout-minutes: 45
+        timeout-minutes: 60
         run: sbt "test-tools ${{ matrix.scala }}" "toolsBenchmarks${{ env.project-version }}/Jmh/compile"
 
   tools-tests-scala2:

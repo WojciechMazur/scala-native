@@ -50,6 +50,7 @@ object PartestOptions {
     val heapGBs = Runtime.getRuntime().maxMemory() / (1024L * 1024 * 1024)
     Runtime.getRuntime().availableProcessors().min(heapGBs.toInt).max(1)
   }
+  require(parallelism > 0, s"parallelism must be positive, got $parallelism")
 
   val timeoutSeconds: Int = property("timeout").fold(60)(_.toInt)
   val optimize: Boolean =

@@ -1,5 +1,6 @@
 package scala.tools.partest.scalanative
 
+import dotty.Properties
 import dotty.tools.vulpix._
 
 import org.junit.Assert.fail
@@ -77,6 +78,7 @@ class CompilationTests {
   ): Unit = {
     val tests = TestsSelection.testsIn(directory)
     assumeTrue(s"No tests selected in $directory", tests.nonEmpty)
+    anyTestSelected = true
 
     val group = directory.stripPrefix("tests/")
     // Outputs of `test.scala` and a directory `test` would be written to the same
@@ -106,6 +108,8 @@ class CompilationTests {
 object CompilationTests {
   private object NativeTesting extends NativeParallelTesting
 
+  @volatile private var anyTestSelected = false
+
   private given summaryReporting: SummaryReporting = new SummaryReport
 
   private lazy val options: TestFlags =
@@ -125,5 +129,11 @@ object CompilationTests {
 
   @BeforeClass def showOptions(): Unit = println(PartestOptions.show)
 
-  @AfterClass def showSummary(): Unit = summaryReporting.echoSummary()
+  @AfterClass def showSummary(): Unit = {
+    summaryReporting.echoSummary()
+    // Groups without matching tests are skipped, don't let a mistyped filter pass
+    val filters = Properties.testsFilter
+    if (filters.nonEmpty && !anyTestSelected)
+      fail(s"No tests match the filter: ${filters.mkString(", ")}")
+  }
 }

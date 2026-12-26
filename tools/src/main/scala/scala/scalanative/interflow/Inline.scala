@@ -44,6 +44,8 @@ private[interflow] trait Inline { self: Interflow =>
         }
         def noOpt = defn.attrs.opt == nir.Attr.NoOpt
         def noInline = defn.attrs.inlineHint == nir.Attr.NoInline
+        // Compiled apart, only the signature is known
+        def hasNoBody = defn.insts.isEmpty
         def alwaysInline = defn.attrs.inlineHint == nir.Attr.AlwaysInline
         def hintInline = defn.attrs.inlineHint == nir.Attr.InlineHint
         // The same method called with lambdas of other classes, as in nested
@@ -76,7 +78,14 @@ private[interflow] trait Inline { self: Interflow =>
         // A throw of an exception that the callee does not allocate, such
         // as a preallocated signal, becomes a jump to the handler of the call
         def throwsToHandler = state.inTryRegion && throwsPreallocated(defn)
+        // Granular builds inline code of another library only when it must be
+        // inlined, so libraries do not depend on each other's method bodies
+        def isOtherUnit =
+          granular && currentUnit.isDefined &&
+            Interflow.unitOf(defn) != currentUnit
         val shall = mode match {
+          case _ if isOtherUnit =>
+            alwaysInline
           case build.Mode.Debug =>
             alwaysInline || isCtor
           case build.Mode.ReleaseFast =>
@@ -90,7 +99,7 @@ private[interflow] trait Inline { self: Interflow =>
         }
         lazy val shallNot = {
           def hardLimits =
-            isRecursive || isDenylisted || noInline || isExtern ||
+            hasNoBody || isRecursive || isDenylisted || noInline || isExtern ||
               hasHandlers || stackallocWithHandlers
           def softLimits =
             calleeTooBig || callerTooBig || inlineDepthLimitExceeded || isCold
@@ -218,16 +227,52 @@ private[interflow] trait Inline { self: Interflow =>
     }
   }
 
-  def `inline`(name: nir.Global.Member, args: Seq[nir.Val])(implicit
+  /** The code of a constructor of a throwable, positioned at its call: stack
+   *  traces are captured in there, but start at the caller.
+   */
+  private def positionedAt(
+      callPosition: nir.SourcePosition,
+      defn: nir.Defn.Define
+  ): nir.Defn.Define = {
+    implicit val pos: nir.SourcePosition = callPosition
+    defn.copy(
+      insts = defn.insts.map {
+        case inst: nir.Inst.Let         => inst.copy()(pos, inst.scopeId)
+        case inst: nir.Inst.Label       => inst.copy()
+        case inst: nir.Inst.Ret         => inst.copy()
+        case inst: nir.Inst.Jump        => inst.copy()
+        case inst: nir.Inst.If          => inst.copy()
+        case inst: nir.Inst.Switch      => inst.copy()
+        case inst: nir.Inst.Throw       => inst.copy()
+        case inst: nir.Inst.Unreachable => inst.copy()
+        case inst                       => inst
+      },
+      debugInfo = defn.debugInfo.copy(
+        lexicalScopes =
+          defn.debugInfo.lexicalScopes.map(_.copy(srcPosition = pos))
+      )
+    )
+  }
+
+  def `inline`(
+      name: nir.Global.Member,
+      args: Seq[nir.Val],
+      callPosition: nir.SourcePosition
+  )(implicit
       state: State,
       analysis: ReachabilityAnalysis.Result,
       parentScopeId: nir.ScopeId
   ): nir.Val =
     in(s"inlining ${name.show}") {
-      val defn = mode match {
+      val original = mode match {
         case build.Mode.Debug      => getOriginal(name)
         case _: build.Mode.Release => getDone(name)
       }
+      def isThrowable = Sub.is(nir.Type.Ref(name.owner), nir.Rt.Throwable)
+      val defn =
+        if (preserveDebugInfo && name.sig.isCtor && isThrowable)
+          positionedAt(callPosition, original)
+        else original
       val nir.Type.Function(_, origRetTy) = defn.ty
 
       implicit val srcPosition: nir.SourcePosition = defn.pos
@@ -359,18 +404,18 @@ private[interflow] trait Inline { self: Interflow =>
           .foreach(names => endState.virtualNames.addMissing(names))
 
         // Adapt result of inlined call
-        // Replace the calle scopeId with the scopeId of caller function, to represent that result of this call is available in parent
+        // Replace the callee position and scopeId with these of the call, to represent that result of this call is available in parent
         res match {
           case nir.Val.Local(id, _) =>
-            emit.updateLetInst(id)(i => i.copy()(i.pos, parentScopeId))
+            emit.updateLetInst(id)(_.copy()(callPosition, parentScopeId))
           case nir.Val.Virtual(addr) =>
             endState.heap(addr) = endState.deref(addr) match {
               case inst: EscapedInstance =>
-                inst.copy()(inst.srcPosition, parentScopeId)
+                inst.copy()(callPosition, parentScopeId)
               case inst: DelayedInstance =>
-                inst.copy()(inst.srcPosition, parentScopeId)
+                inst.copy()(callPosition, parentScopeId)
               case inst: VirtualInstance =>
-                inst.copy()(inst.srcPosition, parentScopeId)
+                inst.copy()(callPosition, parentScopeId)
             }
           case _ => ()
         }

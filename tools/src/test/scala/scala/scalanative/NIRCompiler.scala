@@ -22,10 +22,13 @@ object NIRCompiler {
    *
    *  @param outDir
    *    Where to write all products of compilation.
+   *  @param classpath
+   *    Classes to compile against, besides the runtime.
    *  @return
    *    An NIRCompiler that will compile to `outDir`.
    */
-  def getCompiler(outDir: Path): NIRCompiler = new NIRCompiler(outDir)
+  def getCompiler(outDir: Path, classpath: Seq[Path] = Nil): NIRCompiler =
+    new NIRCompiler(outDir, classpath)
 
   /** Applies `fn` to an NIRCompiler that compiles to `outDir`.
    *
@@ -134,7 +137,7 @@ object NIRCompiler {
 
 }
 
-class NIRCompiler(outDir: Path) {
+class NIRCompiler(outDir: Path, classpath: Seq[Path] = Nil) {
 
   def this() = this(Files.createTempDirectory("scala-native-target"))
 
@@ -180,7 +183,10 @@ class NIRCompiler(outDir: Path) {
       "-d",
       outPath.toString(),
       "-cp",
-      ScalaNativeBuildInfo.compileClasspath + File.pathSeparator + ScalaNativeBuildInfo.nativeRuntimeClasspath,
+      (Seq(
+        ScalaNativeBuildInfo.compileClasspath,
+        ScalaNativeBuildInfo.nativeRuntimeClasspath
+      ) ++ classpath.map(_.toString)).mkString(File.pathSeparator),
       s"-Xplugin:${ScalaNativeBuildInfo.pluginJar}"
     ) ++ fileArgs
     val procBuilder = new ProcessBuilder(args: _*)

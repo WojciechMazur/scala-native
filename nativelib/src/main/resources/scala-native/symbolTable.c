@@ -49,15 +49,16 @@ static _Atomic(SortedEntry *) sortedIndex = NULL;
 
 // Emitted by SymbolTableCodeGen
 #if defined(_WIN32)
-#define SN_HIDDEN
+#define SN_TABLE_ATTRIBUTES
 #else
-#define SN_HIDDEN __attribute__((visibility("hidden")))
+// Missing where the runtime is linked apart from the program
+#define SN_TABLE_ATTRIBUTES __attribute__((weak, visibility("hidden")))
 #endif
-extern const SymbolTableHeader __scalanative_symbol_table SN_HIDDEN;
+extern const SymbolTableHeader __scalanative_symbol_table SN_TABLE_ATTRIBUTES;
 
 static const SymbolTableHeader *findTable(void) {
     const SymbolTableHeader *header = &__scalanative_symbol_table;
-    if (header->magic != SN_SYMTAB_MAGIC ||
+    if (header == NULL || header->magic != SN_SYMTAB_MAGIC ||
         header->version != SN_SYMTAB_VERSION ||
         header->stringsOffset !=
             sizeof(SymbolTableHeader) +

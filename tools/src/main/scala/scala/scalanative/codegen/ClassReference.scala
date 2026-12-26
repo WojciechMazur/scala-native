@@ -9,7 +9,9 @@ import scalanative.linker.Class
  *  hold the class reference: the signed offset in bytes from the symbol
  *  `BaseName` to the class RTTI. The bits below `Shift` hold the lock word if
  *  the header is compact, see `usesCompactHeaders`, and are zero otherwise. On
- *  32-bit targets the word is a pointer to the RTTI.
+ *  32-bit targets the word is a pointer to the RTTI. So it is in granular
+ *  builds: RTTI is spread over libraries, which know neither the offsets in one
+ *  `ClassBase` of the program, nor share a base when linked dynamically.
  *
  *  The C runtime gets `Shift` as `CDefine`, see objectHeader.h.
  *  ScalaNativeLLDBFormatter.py has a copy of the encoding.
@@ -31,7 +33,7 @@ private[scalanative] object ClassReference {
   val Base: nir.Val.Global = nir.Val.Global(BaseName, nir.Type.Ptr)
 
   def isUsed(config: build.NativeConfig): Boolean =
-    !config.is32BitPlatform && isEnabled
+    !config.is32BitPlatform && isEnabled && !config.useGranularBuild
 
   /** For internal use and benchmarks only. Set this system property to `false`
    *  in the JVM that runs the build to use RTTI pointers on 64-bit targets.
@@ -124,7 +126,9 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
       )
       val boxes = meta.boxCaches.map(_._1)
       val constantModules = meta.classes
-        .filter(cls => cls.isModule && cls.allocated && cls.isConstantModule)
+        .filter(cls =>
+          cls.isModule && cls.allocated && meta.isConstantModule(cls)
+        )
         .filterNot(wellKnown.contains)
         .sortBy(_.name.mangle)
       val lambdas = (meta.constantLambdas.iterator.map(_._3) ++

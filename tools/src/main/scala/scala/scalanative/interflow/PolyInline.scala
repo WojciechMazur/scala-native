@@ -18,6 +18,10 @@ private[interflow] trait PolyInline { self: Interflow =>
       value match {
         case DelayedRef(op: nir.Op.Method) =>
           mode match {
+            case _ if !hasKnownTargets(op) =>
+              // Depends on the classes allocated in the whole program
+              None
+
             case build.Mode.Debug =>
               None
 
@@ -50,6 +54,19 @@ private[interflow] trait PolyInline { self: Interflow =>
           }
         case _ => None
       }
+    }
+  }
+
+  private def hasKnownTargets(op: nir.Op.Method)(implicit
+      state: State
+  ): Boolean = !granular || {
+    val objty = op.obj match {
+      case InstanceRef(ty) => ty
+      case obj             => obj.ty
+    }
+    objty match {
+      case ScopeRef(scope) => isClosed(scope, op.sig)
+      case _               => false
     }
   }
 
@@ -175,7 +192,7 @@ private[interflow] trait PolyInline { self: Interflow =>
       callState.emit = new nir.InstructionBuilder()(fresh)
       val value =
         if (shallInline(target, cargs)(callState, analysis))
-          `inline`(target, cargs)(callState, analysis, scopeIdId)
+          `inline`(target, cargs, srcPosition)(callState, analysis, scopeIdId)
         else
           callState.emit(
             nir.Op.Call(targetType, nir.Val.Global(target, nir.Type.Ptr), cargs)

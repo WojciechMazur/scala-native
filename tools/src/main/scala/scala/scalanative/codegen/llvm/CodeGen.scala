@@ -23,12 +23,28 @@ object CodeGen {
   type IRGenerator = Future[Path]
   type IRGenerators = Seq[IRGenerator]
 
-  /** Lower and generate code for given assembly. */
-  def apply(config: build.Config, analysis: ReachabilityAnalysis.Result)(
-      implicit ec: ExecutionContext
+  /** Lower and generate code for given assembly.
+   *
+   *  @param provided
+   *    definitions compiled apart, by library units: they are only declared
+   *  @param excluded
+   *    definitions left out of library units, see [[ExcludedMethods]]
+   */
+  def apply(
+      config: build.Config,
+      analysis: ReachabilityAnalysis.Result,
+      provided: Set[nir.Global] = Set.empty,
+      excluded: Map[nir.Global, String] = Map.empty
+  )(implicit
+      ec: ExecutionContext
   ): Future[IRGenerators] = {
     val defns = analysis.defns
-    val proxies = GenerateReflectiveProxies(analysis.dynimpls, defns)
+    val granular = config.compilerConfig.useGranularBuild
+    val proxies = GenerateReflectiveProxies(
+      analysis.dynimpls,
+      defns,
+      withPositions = !granular
+    )
 
     implicit def logger: build.Logger = config.logger
     implicit val platform: PlatformInfo = PlatformInfo(config)
@@ -37,19 +53,214 @@ object CodeGen {
 
     val generated = Generate(encodedMainClass(config), defns ++ proxies)
     val embedded = ResourceEmbedder(config)
-    val input = generated ++ embedded
-    if (config.dump)
+    val apart = provided ++ excluded.keySet
+    val input = declareProvided(generated, apart) ++ embedded
+    // Definitions that exist once per program, emitted apart from library code
+    // in granular builds
+    val program: Set[nir.Global] =
+      if (!granular) Set.empty
+      else
+        (proxies ++ embedded).map(_.name).toSet ++ Generate.programDefinitions
+    if (config.dump || provided.nonEmpty)
       // The lowered program is dumped as a whole. This is not the pipeline
       // of a build without `dump`: there methods are lowered by the code
       // generation tasks, grouped by output file
       lower(input)
         .andThen { case Success(defns) => dumpDefns(config, "lowered", defns) }
-        .map(emit(config, _, lowerDefinitions = false))
+        .map { lowered =>
+          if (provided.isEmpty)
+            emit(config, lowered, lowerDefinitions = false, program)
+          else {
+            // Library code compiled apart may refer to members the program
+            // never reached, such as inherited methods in virtual tables
+            val (declarations, _) = declareMissing(analysis, lowered, lowered)
+            emit(
+              config,
+              ExcludedMethods.link(
+                analysis,
+                lowered.filterNot(isProvided(_, apart)),
+                excluded
+              ),
+              lowerDefinitions = false,
+              program,
+              references = lowered ++ declarations :+ ExcludedMethods.Trap
+            )
+          }
+        }
     else
       // Methods are lowered file by file where their code is generated:
       // lowering all first keeps a second copy of the program in memory
       Future(Lower.declarations(input))
-        .map(emit(config, _, lowerDefinitions = true))
+        .map(emit(config, _, lowerDefinitions = true, program))
+  }
+
+  /** Declarations of the symbols `defns` refer to without defining or declaring
+   *  them, taken from the classes the analysis loaded. Returns them lowered,
+   *  and the symbols that could not be found.
+   */
+  private[scalanative] def declareMissing(
+      analysis: ReachabilityAnalysis.Result,
+      defns: Seq[nir.Defn],
+      env: Seq[nir.Defn]
+  )(implicit
+      meta: CodeGenMetadata,
+      logger: build.Logger
+  ): (Seq[nir.Defn], Set[nir.Global]) = {
+    val known = env.map(_.name: nir.Global).toSet
+    val missing = mutable.HashSet.empty[nir.Global]
+    val traverse = new nir.Traverse {
+      override def onVal(value: nir.Val): Unit = {
+        value match {
+          case nir.Val.Global(name, _) if !known.contains(name) =>
+            missing += name
+          case _ => ()
+        }
+        super.onVal(value)
+      }
+    }
+    defns.foreach {
+      case _: nir.Defn.Declare => ()
+      case defn                => traverse.onDefn(defn)
+    }
+    val found = missing.toSeq.flatMap { name =>
+      analysis.declarations
+        .get(name.top)
+        .flatMap(_.get(name))
+        .collect {
+          case defn: nir.Defn.Define =>
+            nir.Defn.Declare(defn.attrs, defn.name, defn.ty)(defn.pos)
+          case defn: nir.Defn.Declare => defn
+        }
+    }
+    // Lowering drops declarations of methods it knows of, such as declared
+    // but unreached ones: lower them as externs, keeping their attributes
+    val attrs = found.map(defn => defn.name -> defn.attrs).toMap
+    val lowered = Lower(found.map { defn =>
+      defn.copy(attrs = defn.attrs.withIsExtern(true))(defn.pos)
+    }).map {
+      case defn: nir.Defn.Declare =>
+        defn.copy(attrs = attrs(defn.name))(defn.pos)
+      case defn => defn
+    }
+    (lowered, missing.toSet -- found.map(_.name))
+  }
+
+  // Method bodies of provided definitions are not lowered, only declared
+  private def declareProvided(
+      defns: Seq[nir.Defn],
+      provided: Set[nir.Global]
+  ): Seq[nir.Defn] =
+    if (provided.isEmpty) defns
+    else
+      defns.map {
+        // Dependencies of units are loaded without bodies
+        case defn: nir.Defn.Define
+            if provided.contains(defn.name) || defn.insts.isEmpty =>
+          nir.Defn.Declare(defn.attrs, defn.name, defn.ty)(defn.pos)
+        case defn => defn
+      }
+
+  // Kept for the types of references, never emitted
+  private def isProvided(defn: nir.Defn, provided: Set[nir.Global]) =
+    defn match {
+      case _: nir.Defn.Declare => false
+      case defn                => provided.contains(defn.name)
+    }
+
+  /** Lowers every definition of `analysis` together with the metadata of its
+   *  classes, without the parts generated once per program: reflective proxies
+   *  and embedded resources. Used to compile the definitions of a library unit,
+   *  see `build.units.UnitCompile`.
+   */
+  private[scalanative] def lowerUnit(
+      config: build.Config,
+      analysis: ReachabilityAnalysis.Result,
+      provided: Set[nir.Global]
+  )(implicit
+      ec: ExecutionContext
+  ): Future[(CodeGenMetadata, Seq[nir.Defn], Map[nir.Global, String])] = {
+    implicit def logger: build.Logger = config.logger
+    implicit val platform: PlatformInfo = PlatformInfo(config)
+    implicit val meta: CodeGenMetadata =
+      new CodeGenMetadata(analysis, config, Nil, wholeProgram = false)
+    val generated = declareProvided(Generate(None, analysis.defns), provided)
+    // Definitions no program reaches may need facts the analysis lacks, such
+    // as classes missing from the classpath: those are only declared
+    val jobs = partitionBy(generated)(_.name).map {
+      case (_, defns) =>
+        Future {
+          defns.map { defn =>
+            try Right(Lower(Seq(defn)))
+            catch {
+              case failure @ (scala.util.control.NonFatal(_) |
+                  _: util.UnreachableException.type) =>
+                val declared = defn match {
+                  case defn: nir.Defn.Define =>
+                    Lower(
+                      Seq(
+                        nir.Defn.Declare(defn.attrs, defn.name, defn.ty)(
+                          defn.pos
+                        )
+                      )
+                    )
+                  case _ => Nil
+                }
+                Left((defn.name, String.valueOf(failure), declared))
+            }
+          }
+        }
+    }
+    Future.sequence(jobs).map { results =>
+      val all = results.flatten.toSeq
+      val lowered = all.flatMap {
+        case Right(defns)           => defns
+        case Left((_, _, declared)) => declared
+      }
+      val failed = all.collect {
+        case Left((name, failure, _)) => name -> failure
+      }.toMap
+      (meta, lowered, failed)
+    }
+  }
+
+  /** Writes `selected` to `outputDir`, one IR file per group of sources, with
+   *  references to `env` declared, C symbols weakly. Returns the IR files with
+   *  the C symbols each refers to. Units linked as shared libraries export
+   *  their globals too.
+   */
+  private[scalanative] def emitUnit(
+      config: build.Config,
+      meta: CodeGenMetadata,
+      env: Seq[nir.Defn],
+      selected: Seq[nir.Defn],
+      outputDir: Path,
+      jarSources: Path => Option[(Path, String)],
+      localSources: Boolean
+  )(implicit ec: ExecutionContext): Seq[Future[(Path, Set[String])]] = {
+    implicit val _meta: CodeGenMetadata = meta
+    val envMap = env.map(defn => defn.name -> defn).toMap
+    Files.createDirectories(outputDir)
+    // Shared by the whole unit, the scope outlives the generation
+    val scope = Scope.unsafe()
+    val dir = VirtualDirectory.real(outputDir)(scope)
+    val sourceCodeCache = new SourceCodeCache(config, jarSources, localSources)
+    val generators = SourceGroups(selected).toSeq.map {
+      case (id, defns) =>
+        Future {
+          val codegen = Impl(
+            envMap,
+            defns.sortBy(_.name),
+            sourceCodeCache,
+            identity,
+            weak = true,
+            shared = config.compilerConfig.useDynamicLibraries
+          )
+          val path = codegen.gen(id, dir)
+          path -> codegen.weakExternSymbols.toSet
+        }
+    }
+    Future.sequence(generators).onComplete(_ => scope.close())
+    generators
   }
 
   private[scalanative] def lower(
@@ -72,16 +283,24 @@ object CodeGen {
   }
 
   private final val EmptyPath = "__empty"
+  // Definitions that exist once per program, see CodeGen.apply
+  private final val ProgramPartition = "__program"
 
   /** Generate code for given assembly.
    *
    *  @param lowerDefinitions
    *    the methods are not lowered yet, see [[Lower.declarations]]
+   *  @param program
+   *    definitions that exist once per program, see CodeGen.apply
+   *  @param references
+   *    definitions compiled apart, declared where referenced
    */
   private def emit(
       config: build.Config,
       assembly: Seq[nir.Defn],
-      lowerDefinitions: Boolean
+      lowerDefinitions: Boolean,
+      program: Set[nir.Global],
+      references: Seq[nir.Defn] = Nil
   )(implicit
       meta: CodeGenMetadata,
       logger: build.Logger,
@@ -89,7 +308,7 @@ object CodeGen {
   ): IRGenerators =
     Scope { implicit in =>
       // Of a method only the name, the attributes and the type are read
-      val env = assembly.map(defn => defn.name -> defn).toMap
+      val env = (references ++ assembly).map(defn => defn.name -> defn).toMap
       // To be called by the thread that generates the code
       def definitions(): nir.Defn.Define => nir.Defn.Define =
         if (lowerDefinitions) Lower.definitions()
@@ -102,8 +321,10 @@ object CodeGen {
       val sourceCodeCache = new SourceCodeCache(config)
 
       def outputFileId(defn: nir.Defn): String =
-        defn.pos.source.directory
-          .getOrElse(EmptyPath)
+        if (program.contains(defn.name)) ProgramPartition
+        else
+          defn.pos.source.directory
+            .getOrElse(EmptyPath)
 
       // Partition into multiple LLVM IR files proportional to number
       // of available processors. This prevents LLVM from optimizing
@@ -123,24 +344,30 @@ object CodeGen {
         val ctx = new IncrementalCodeGenContext(config, meta)
         ctx.collectFromPreviousState()
 
-        // Partition into multiple LLVM IR files per Scala source file originated from.
-        // We previously partitioned LLVM IR files by package.
-        // However, this caused issues with the Darwin linker when generating N_OSO symbols,
-        // if a single Scala source file generates multiple LLVM IR files with the compilation unit DIEs
-        // referencing the same Scala source file.
-        // Because, the Darwin linker distinguishes compilation unit DIEs (debugging information entries)
-        // by their DW_AT_name, DW_comp_dir attribute, and the object files' timestamps.
-        // If the CU DIEs and timestamps are duplicated, the Darwin linker cannot distinguish the DIEs,
-        // and one of the duplicates will be ignored.
-        // As a result, the N_OSO symbol (which points to the object file path) is missing in the final binary,
-        // and dsymutil fails to link some debug symbols from object files.
+        // Every source is in a single IR file. The Darwin linker distinguishes
+        // compilation unit DIEs (debugging information entries) by their
+        // DW_AT_name, DW_comp_dir and the timestamps of the object files. When
+        // object files share a source it may ignore one of them: its N_OSO
+        // symbol is missing in the binary, and dsymutil cannot link its symbols.
         // see: https://github.com/scala-native/scala-native/issues/3458#issuecomment-1701036738
-        //
-        // To address this issue, we partition into multiple LLVM IR files per Scala source file originated from.
-        // This will ensure that each LLVM IR file only references a single Scala source file,
-        // which will prevent the Darwin linker failing to generate N_OSO symbols.
-        val llvmIRGenerators = assembly.groupBy(outputFileId).toSeq.map {
-          case (dir, unlowered) =>
+        def byDirectory(defns: Seq[nir.Defn]) =
+          defns.groupBy(outputFileId).map {
+            case (id, defns) => id.hashCode().toHexString -> defns
+          }
+        val groups =
+          // Optimizing LLVM inlines within a file, keep packages together
+          if (config.mode != build.Mode.debug) byDirectory(assembly)
+          else {
+            // Metadata of classes has no source. It stays in one file, as names
+            // of classes are aliases into the class base, see Generate
+            val (sources, others) = assembly.partition { defn =>
+              defn.pos.source.directory.isDefined &&
+              !program.contains(defn.name)
+            }
+            SourceGroups(sources) ++ byDirectory(others)
+          }
+        val llvmIRGenerators = groups.toSeq.map {
+          case (name, unlowered) =>
             Future {
               // The reuse of a file is decided by its lowered definitions
               val lower = definitions()
@@ -148,26 +375,25 @@ object CodeGen {
                 case defn: nir.Defn.Define => lower(defn)
                 case defn                  => defn
               }
-              val hash = dir.hashCode().toHexString
               val extension =
                 ir.ModuleWriter(config.compilerConfig.emitTextualIR)
                   .fileExtension
-              val outFile = outputDirPath.resolve(s"$hash.$extension")
+              val outFile = outputDirPath.resolve(s"$name.$extension")
               val ownerDirectory = outFile.getParent()
 
-              ctx.addEntry(hash, defns)
+              ctx.addEntry(name, defns)
               // Also if the output is missing, e.g. removed by a build in the
               // other format
-              if (ctx.shouldCompile(hash) || !Files.exists(outFile)) {
+              if (ctx.shouldCompile(name) || !Files.exists(outFile)) {
                 val sorted = defns.sortBy(_.name)
                 if (!Files.exists(ownerDirectory))
                   Files.createDirectories(ownerDirectory)
                 Impl(env, sorted, sourceCodeCache, identity)
-                  .gen(hash, outputDir)
+                  .gen(name, outputDir)
               } else {
                 assert(ownerDirectory.toFile.exists())
                 config.logger.debug(
-                  s"Content of directory in $dir has not changed, skiping generation of $hash.$extension"
+                  s"Content of $name.$extension has not changed, skipping its generation"
                 )
                 outFile
               }
@@ -195,7 +421,10 @@ object CodeGen {
       // Release-size keeps binaries small, frames are named `module+0xoffset`
       val maybeSymbolTableGenerator =
         if (config.usesSymbolTable) Some(Future {
-          val withEntries = config.mode != build.Mode.releaseSize
+          // Code compiled apart is not listed: dladdr names all the frames of
+          // granular builds, see Config.hidesMangledSymbols
+          val withEntries = config.mode != build.Mode.releaseSize &&
+            (config.targetsWindows || !meta.granular)
           SymbolTableCodeGen(env, assembly, outputDirPath, withEntries)
         })
         else None
@@ -209,22 +438,29 @@ object CodeGen {
         env: Map[nir.Global, nir.Defn],
         defns: Seq[nir.Defn],
         sourcesCache: SourceCodeCache,
-        lower: nir.Defn.Define => nir.Defn.Define
+        lower: nir.Defn.Define => nir.Defn.Define,
+        weak: Boolean = false,
+        shared: Boolean = false
     )(implicit
         meta: CodeGenMetadata
-    ): AbstractCodeGen = new StdCodeGen(env, defns, sourcesCache, lower)
+    ): AbstractCodeGen =
+      new StdCodeGen(env, defns, sourcesCache, lower, weak, shared)
 
     private class StdCodeGen(
         env: Map[nir.Global, nir.Defn],
         defns: Seq[nir.Defn],
         sourcesCache: SourceCodeCache,
-        lower: nir.Defn.Define => nir.Defn.Define
+        lower: nir.Defn.Define => nir.Defn.Define,
+        weak: Boolean,
+        shared: Boolean
     )(implicit
         meta: CodeGenMetadata
     ) extends AbstractCodeGen(env, defns) {
       override def sourceCodeCache: SourceCodeCache = sourcesCache
       override protected def lowered(defn: nir.Defn.Define): nir.Defn.Define =
         lower(defn)
+      override protected def weakExterns: Boolean = weak
+      override protected def sharedLibrary: Boolean = shared
     }
 
     class BuildInfoCodegen(env: Map[nir.Global, nir.Defn])(implicit

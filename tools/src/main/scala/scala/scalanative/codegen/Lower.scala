@@ -926,11 +926,9 @@ private[scalanative] object Lower {
           throw new LinkingException(s"Metadata for field '$name' not found")
       }
 
-      // No explicit memory order for load of final field,
-      // all final fields are loaded after a acquire fence
       val memoryOrder =
-        if (field.attrs.isVolatile) nir.MemoryOrder.SeqCst
-        else nir.MemoryOrder.Unordered
+        if (field.attrs.isVolatile) Some(nir.MemoryOrder.SeqCst)
+        else heapAccessOrder(ty)
 
       // Acquire memory fence before loading a final field
       if (field.attrs.isFinal && {
@@ -939,7 +937,7 @@ private[scalanative] object Lower {
           }) buf.fence(nir.MemoryOrder.Acquire)
 
       val elem = genFieldElemOp(buf, genVal(buf, obj), name)
-      genLoadOp(buf, n, nir.Op.Load(ty, elem, Some(memoryOrder)))
+      genLoadOp(buf, n, nir.Op.Load(ty, elem, memoryOrder), heap = true)
     }
 
     def genFieldstoreOp(
@@ -954,14 +952,23 @@ private[scalanative] object Lower {
           throw new LinkingException(s"Metadata for field '$name' not found")
       }
 
-      // No explicit memory order for store of final field,
-      // all final fields are published with release fence when existing the constructor
       val memoryOrder =
-        if (field.attrs.isVolatile) nir.MemoryOrder.SeqCst
-        else nir.MemoryOrder.Unordered
+        if (field.attrs.isVolatile) Some(nir.MemoryOrder.SeqCst)
+        else heapAccessOrder(ty)
       val elem = genFieldElemOp(buf, genVal(buf, obj), name)
-      genStoreOp(buf, n, nir.Op.Store(ty, elem, value, Some(memoryOrder)))
+      genStoreOp(buf, n, nir.Op.Store(ty, elem, value, memoryOrder), heap = true)
     }
+
+    /** The memory order of a non-volatile field or array element access.
+     *
+     *  References stay `unordered`: a racy read must return a reference that was written, or the GC could see a pointer that never existed. Primitives are
+     *  plain, so LLVM can vectorize them. As in C, a racy read of a primitive has no guarantee about its value; the JMM promises one of the written values.
+     */
+    private def heapAccessOrder(ty: nir.Type): Option[nir.MemoryOrder] =
+      ty match {
+        case _: nir.Type.RefKind => Some(nir.MemoryOrder.Unordered)
+        case _                   => None
+      }
 
     def genFieldOp(
         buf: nir.InstructionBuilder,
@@ -973,15 +980,19 @@ private[scalanative] object Lower {
       buf.let(n, nir.Op.Copy(elem), unwind)
     }
 
+    /** @param heap
+     *    a field or an array element: booleans in objects are loaded and stored as bytes
+     */
     def genLoadOp(
         buf: nir.InstructionBuilder,
         n: nir.Local,
-        op: nir.Op.Load
+        op: nir.Op.Load,
+        heap: Boolean = false
     )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
       op match {
         // Convert synchronized load(bool) into load(byte)
         // LLVM is not providing synchronization on booleans
-        case nir.Op.Load(nir.Type.Bool, ptr, memoryOrder @ Some(_)) =>
+        case nir.Op.Load(nir.Type.Bool, ptr, memoryOrder) if heap || memoryOrder.isDefined =>
           val valueAsByte = fresh()
           genLoadOp(
             buf,
@@ -1010,12 +1021,13 @@ private[scalanative] object Lower {
     def genStoreOp(
         buf: nir.InstructionBuilder,
         n: nir.Local,
-        op: nir.Op.Store
+        op: nir.Op.Store,
+        heap: Boolean = false
     )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
       op match {
         // Convert synchronized store(bool) into store(byte)
         // LLVM is not providing synchronization on booleans
-        case nir.Op.Store(nir.Type.Bool, ptr, value, memoryOrder @ Some(_)) =>
+        case nir.Op.Store(nir.Type.Bool, ptr, value, memoryOrder) if heap || memoryOrder.isDefined =>
           val valueAsByte = fresh()
           genConvOp(
             buf,
@@ -1199,6 +1211,11 @@ private[scalanative] object Lower {
       (mask, itables, start)
     }
 
+    private def isExactRef(ty: nir.Type): Boolean = ty match {
+      case ref: nir.Type.RefKind => ref.isExact
+      case _                     => false
+    }
+
     def genIntrinsicCallOp(
         kind: IntrinsicCall,
         buf: nir.InstructionBuilder,
@@ -1221,6 +1238,12 @@ private[scalanative] object Lower {
         val highBitsShift = if (isSigned) nir.Bin.Ashr else nir.Bin.Lshr
         val high64 = buf.bin(highBitsShift, nir.Type.Int128, res128, nir.Val.Int(64), nir.Next.None)
         buf.let(n, nir.Op.Conv(nir.Conv.Trunc, nir.Type.Long, high64), nir.Next.None)
+
+      // The enums of the program: library code calls the lookup it registered
+      case IntrinsicCall.EnumLookup if meta.granular && currentDefn.get.name != Generate.EnumLookupName =>
+        val cls = genVal(buf, op.args.last)
+        val lookup = buf.call(EnumLookupSig, nir.Val.Global(EnumLookupName, nir.Type.Ptr), Nil, unwind)
+        buf.let(n, nir.Op.Call(nir.Type.Function(Seq(nir.Rt.Object), op.resty), lookup, Seq(cls)), unwind)
 
       case IntrinsicCall.EnumLookup =>
         // if (cls eq classOf[E1]) E1$.values() else if ... else null
@@ -1299,12 +1322,12 @@ private[scalanative] object Lower {
       }
 
     object shouldCarrierCompensateBlockingExtern {
-      private val usesVirtualThreads = platform.isMultithreadingEnabled && {
+      private val usesVirtualThreads = platform.isMultithreadingEnabled && (meta.granular || {
         analysis.infos.get(RuntimeVirtualThread).exists {
           case info: ScopeInfo => info.implementors.exists(_.allocations > 0)
           case _               => false
         }
-      }
+      })
       def apply(name: nir.Global.Member) =
         usesVirtualThreads && analysis.infos.get(name).exists { info =>
           val attrs = info.attrs
@@ -1420,7 +1443,8 @@ private[scalanative] object Lower {
 
       def genTraitVirtualLookup(trt: Trait): Unit = {
         val methodIdx = nir.Val.Int(
-          trt.methods
+          meta
+            .traitMethods(trt)
             .indexOf(sig)
             .ensuring(_ >= 0, s"Not found ${sig.show} entry in ${trt.name.id} methods")
         )
@@ -1455,25 +1479,44 @@ private[scalanative] object Lower {
         }
       }
 
-      def genMethodLookup(scope: ScopeInfo): Unit = {
-        meta.analysis.targets(scope, sig).toSeq match {
-          case Seq() =>
-            // logger.warn(s"Unable to call ${sig.show} on instance of ${scope.name.id} in ${srcPosition.show}. It would result in NullPointerException at runtime")
-            let(n, nir.Op.Copy(nir.Val.Null), unwind)
-          case Seq(impl) =>
-            let(n, nir.Op.Copy(nir.Val.Global(impl, nir.Type.Ptr)), unwind)
-          case _ =>
-            obj.ty match {
-              case ClassRef(cls) =>
-                genClassVirtualLookup(cls)
-              case TraitRef(_) if Object.calls.contains(sig) =>
-                genClassVirtualLookup(Object)
-              case TraitRef(trt) =>
-                genTraitVirtualLookup(trt)
-              case _ => util.unreachable
-            }
+      def genVirtualLookup(): Unit =
+        obj.ty match {
+          case ClassRef(cls) =>
+            genClassVirtualLookup(cls)
+          case TraitRef(_) if meta.isObjectMethod(sig) =>
+            genClassVirtualLookup(Object)
+          case TraitRef(trt) =>
+            genTraitVirtualLookup(trt)
+          case _ => util.unreachable
         }
+
+      // Granular tables hold every declared method that can be overridden,
+      // see Metadata.overridableMethods and traitMethods
+      def hasDispatchSlot: Boolean = obj.ty match {
+        case ClassRef(cls)                           => vtable(cls).index(sig) != -1
+        case TraitRef(_) if meta.isObjectMethod(sig) =>
+          vtable(Object).index(sig) != -1
+        case TraitRef(trt) => meta.traitMethods(trt).contains(sig)
+        case _             => false
       }
+
+      def genMethodLookup(scope: ScopeInfo): Unit =
+        // Without whole-program facts the targets reached so far say nothing
+        // about the classes of other libraries. Methods that cannot be
+        // overridden, such as private ones or compiler-generated accessors
+        // called with a public signature, still have a single target.
+        if (!meta.isClosed(scope) && sig.isMethod && !sig.isStatic && !sig.isPrivate &&
+            hasDispatchSlot)
+          genVirtualLookup()
+        else
+          scope.targets(sig).toSeq match {
+            case Seq() =>
+              // logger.warn(s"Unable to call ${sig.show} on instance of ${scope.name.id} in ${srcPosition.show}. It would result in NullPointerException at runtime")
+              let(n, nir.Op.Copy(nir.Val.Null), unwind)
+            case Seq(impl) =>
+              let(n, nir.Op.Copy(nir.Val.Global(impl, nir.Type.Ptr)), unwind)
+            case _ => genVirtualLookup()
+          }
 
       def genStaticMethod(cls: Class): Unit = {
         val method = cls
@@ -1487,7 +1530,16 @@ private[scalanative] object Lower {
       }
 
       def staticMethodIn(cls: Class): Boolean =
-        !sig.isVirtual || !cls.calls.contains(sig)
+        if (!meta.granular) !sig.isVirtual || !cls.calls.contains(sig)
+        else
+          !sig.isVirtual || sig.isStatic || sig.isPrivate || {
+            // No subclass, in any library, can override the target
+            val target = cls.resolve(sig)
+            target.isDefined && {
+              cls.attrs.isFinal || isExactRef(v.ty) ||
+              target.flatMap(analysis.infos.get).exists(_.attrs.isFinal)
+            }
+          }
 
       // We check type of original value, because it may change inside `genVal` transformation
       // Eg. nir.Val.String is transformed to Const(StructValue) which changes type from Ref to Ptr
@@ -1504,6 +1556,10 @@ private[scalanative] object Lower {
           buf.unreachable(nir.Next.None)
 
         case ClassRef(cls) if staticMethodIn(cls) =>
+          // Library units are compiled without the optimizer, which otherwise
+          // checks receivers of direct calls: callees using `this` only
+          // through intrinsics do not check it themselves
+          if (meta.granular && !sig.isStatic) genGuardNotNull(buf, obj)
           genStaticMethod(cls)
 
         case ScopeRef(scope) =>
@@ -1607,7 +1663,7 @@ private[scalanative] object Lower {
       ty match {
         case nir.Type.Array(elem, _) if Sub.isStrictArrayTest(ty) && (!isCast || config.semanticsConfig.strictArrayCasts) =>
           genArrayIsOp(buf, nir.Type.canonicalArrayElement(elem), genLoadRtti(buf, obj), isCast)
-        case ClassRef(cls) if cls.isLeaf =>
+        case ClassRef(cls) if meta.isLeaf(cls) =>
           genIsExactClass(buf, obj, rtti(cls).const)
         case _ =>
           genClassIs(buf, ty, genLoadRtti(buf, obj))
@@ -1624,7 +1680,7 @@ private[scalanative] object Lower {
     ): nir.Val = {
       import buf._
       ty match {
-        case ClassRef(cls) if cls.isLeaf =>
+        case ClassRef(cls) if meta.isLeaf(cls) =>
           let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, typeptr, rtti(cls).const), unwind)
 
         case ClassRef(cls) =>
@@ -1699,7 +1755,7 @@ private[scalanative] object Lower {
     private def isExactArrayElement(elem: nir.Type): Boolean = elem match {
       case nir.Rt.Object            => false
       case nir.Type.Array(inner, _) => isExactArrayElement(inner)
-      case ClassRef(cls)            => cls.subclasses.isEmpty
+      case ClassRef(cls)            => meta.isLeaf(cls)
       case _: nir.Type.Ref          => false // traits
       case _                        => true // primitives
     }
@@ -2311,7 +2367,7 @@ private[scalanative] object Lower {
       val nir.Op.Module(name) = op
 
       meta.analysis.infos(name) match {
-        case cls: Class if cls.isConstantModule =>
+        case cls: Class if meta.isConstantModule(cls) =>
           val instance = name.member(nir.Sig.Generated("instance"))
           buf.let(
             n,
@@ -2453,7 +2509,7 @@ private[scalanative] object Lower {
 
       val arrTy = arrayMemoryLayout(ty)
       val elemPtr = buf.elem(arrTy, arr, arrayValuePath(idx), unwind)
-      genLoadOp(buf, n, nir.Op.Load(ty, elemPtr, Some(nir.MemoryOrder.Unordered)))
+      genLoadOp(buf, n, nir.Op.Load(ty, elemPtr, heapAccessOrder(ty)), heap = true)
     }
 
     def genArraystoreOp(
@@ -2470,7 +2526,7 @@ private[scalanative] object Lower {
 
       val arrTy = arrayMemoryLayout(ty)
       val elemPtr = buf.elem(arrTy, arr, arrayValuePath(idx), unwind)
-      genStoreOp(buf, n, nir.Op.Store(ty, elemPtr, value, Some(nir.MemoryOrder.Unordered)))
+      genStoreOp(buf, n, nir.Op.Store(ty, elemPtr, value, heapAccessOrder(ty)), heap = true)
     }
 
     def genArraylengthOp(
@@ -2487,7 +2543,8 @@ private[scalanative] object Lower {
       genGuardNotNull(buf, arr)
       val lenPtr =
         buf.elem(ArrayHeader.layout, arr, ArrayHeaderLengthPath, unwind)
-      genLoadOp(buf, n, nir.Op.Load(nir.Type.Int, lenPtr, Some(nir.MemoryOrder.Unordered)))
+      // Written only before the array is published: never raced
+      genLoadOp(buf, n, nir.Op.Load(nir.Type.Int, lenPtr))
     }
 
     def genStackallocOp(
@@ -2671,7 +2728,8 @@ private[scalanative] object Lower {
           // Reflective proxies might make the intrinsic method reachable, but they're unlikely to be called
           def isMaybeReflectiveProxy = metadata.analysis.dynimpls.contains(symbol)
           // Ingore intrinsic call form intrinsic methods. It was already handled
-          if (!isMaybeReflectiveProxy && resolveIntrinsicCall(owner, sig).isEmpty) {
+          // Library units lower intrinsic methods no program calls
+          if (metadata.wholeProgram && !isMaybeReflectiveProxy && resolveIntrinsicCall(owner, sig).isEmpty) {
             logger.warn(s"Instrinsic method was not resolved by Scala Native, it would lead to runtime exception. Defined at ${srcPos.show}")
           }
           None
@@ -3108,15 +3166,20 @@ private[scalanative] object Lower {
   val StackOverflowPendingCountName = Extern("scalanative_StackOverflowGuards_pendingCount")
   val StackOverflowPendingCount = nir.Val.Global(StackOverflowPendingCountName, nir.Type.Ptr)
 
-  val injects: Seq[nir.Defn] = {
+  val EnumLookupName = Extern("scalanative_enum_lookup")
+  val EnumLookupSig = nir.Type.Function(Nil, nir.Type.Ptr)
+
+  def injects(implicit meta: Metadata): Seq[nir.Defn] = {
     implicit val pos = nir.SourcePosition.NoPosition
     val buf = mutable.UnrolledBuffer.empty[nir.Defn]
     def externDecl(name: nir.Global.Member, signature: nir.Type.Function) = nir.Defn.Declare(nir.Attrs.None.withIsExtern(true), name, signature)
     buf += externDecl(allocSmallName, allocSig)
     buf += externDecl(largeAllocName, allocSig)
-    buf += externDecl(ContinuationInBoundaryName, ContinuationInBoundarySig)
+    if (meta.usesMultiShotContinuations)
+      buf += externDecl(ContinuationInBoundaryName, ContinuationInBoundarySig)
     buf += externDecl(dyndispatchName, dyndispatchSig)
     buf += externDecl(ItableFindName, ItableFindSig)
+    buf += externDecl(EnumLookupName, EnumLookupSig)
     buf += externDecl(throwName, throwSig)
     buf += externDecl(memsetName, memsetSig)
     buf += externDecl(ExceptionOnCatchName, ExceptionOnCatchSig)

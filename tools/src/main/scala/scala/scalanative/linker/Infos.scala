@@ -24,6 +24,9 @@ sealed abstract class ScopeInfo extends Info {
 
   def isClass: Boolean = this.isInstanceOf[Class]
   def isTrait: Boolean = this.isInstanceOf[Trait]
+
+  /** Code compiled apart may have subtypes that the analysis does not know */
+  def isOpen: Boolean
   def is(info: ScopeInfo): Boolean
   def targets(sig: nir.Sig): mutable.Set[nir.Global.Member]
   def implementors: mutable.SortedSet[Class]
@@ -73,7 +76,8 @@ final class Unavailable(val name: nir.Global) extends Info {
 final class Trait(
     val attrs: nir.Attrs,
     val name: nir.Global.Top,
-    val traits: Seq[Trait]
+    val traits: Seq[Trait],
+    val isOpen: Boolean = false
 )(implicit
     val position: nir.SourcePosition
 ) extends ScopeInfo {
@@ -110,7 +114,9 @@ final class Class(
     val name: nir.Global.Top,
     val parent: Option[Class],
     val traits: Seq[Trait],
-    val isModule: Boolean
+    val isModule: Boolean,
+    val isCompiledApart: Boolean = false,
+    val isOpen: Boolean = false
 )(implicit val position: nir.SourcePosition)
     extends ScopeInfo {
   val implementors = mutable.SortedSet[Class](this)
@@ -137,7 +143,9 @@ final class Class(
   def hasRuntimeSubclasses: Boolean = name == nir.Rt.ObjectArray.name
 
   /** Whether every instance of this class has exactly this class. */
-  def isLeaf: Boolean = subclasses.isEmpty && !hasRuntimeSubclasses
+  def isLeaf: Boolean =
+    subclasses.isEmpty && !hasRuntimeSubclasses &&
+      (!isOpen || attrs.isFinal)
 
   lazy val fields: Seq[Field] = {
     val out = mutable.UnrolledBuffer.empty[Field]
@@ -158,9 +166,14 @@ final class Class(
 
   def isConstantModule(implicit
       analysis: ReachabilityAnalysis.Result
+  ): Boolean = isConstantModule(hasNoFields = fields.isEmpty)
+
+  /** A module whose instance can be allocated statically: it has no fields, as
+   *  decided by the caller, and an empty constructor, or is allowlisted.
+   */
+  def isConstantModule(hasNoFields: Boolean)(implicit
+      analysis: ReachabilityAnalysis.Result
   ): Boolean = {
-    val hasNoFields =
-      fields.isEmpty
     val hasEmptyOrNoCtor = {
       val ctor = name.member(nir.Sig.Ctor(Seq.empty))
       analysis.infos
@@ -275,7 +288,16 @@ object ReachabilityAnalysis {
       val dynsigs: Seq[nir.Sig],
       val dynimpls: Seq[nir.Global.Member],
       val resolvedVals: mutable.Map[String, nir.Val],
-      val foundServiceProviders: FoundServiceProviders
+      val foundServiceProviders: FoundServiceProviders,
+      // Definitions of every loaded class, trait and module, in declaration
+      // order, reached or not
+      val declarations: collection.Map[
+        nir.Global.Top,
+        collection.Map[nir.Global, nir.Defn]
+      ] = Map.empty,
+      // Symbols that were referenced but are missing or unsupported, only in
+      // analyses that allow them, see Reach.allowUnavailable
+      val unavailable: Set[nir.Global] = Set.empty
   ) extends ReachabilityAnalysis {
     /* Each search walks every implementor of a scope; caching is safe as no
      * class is added or allocated after the analysis.
@@ -316,6 +338,106 @@ object ReachabilityAnalysis {
           others ++ last
         }
       )
+
+    /** The same result, also needing the native code of library units. */
+    private[scalanative] def withNativeCode(
+        links: Seq[String],
+        linkCppRuntime: Boolean,
+        defines: Seq[String]
+    ): Result = new Result(
+      infos = infos,
+      entries = entries,
+      links = (this.links ++ links.map(nir.Attr.Link(_))).distinct,
+      linkCppRuntime = this.linkCppRuntime || linkCppRuntime,
+      preprocessorDefinitions =
+        (preprocessorDefinitions ++ defines.map(nir.Attr.Define(_))).distinct
+          .sortBy(_.name),
+      defns = defns,
+      dynsigs = dynsigs,
+      dynimpls = dynimpls,
+      resolvedVals = resolvedVals,
+      foundServiceProviders = foundServiceProviders,
+      declarations = declarations,
+      unavailable = unavailable
+    )
+
+    /** The same result with other definitions. */
+    private[scalanative] def withDefns(defns: Seq[nir.Defn]): Result =
+      new Result(
+        infos = infos,
+        entries = entries,
+        links = links,
+        linkCppRuntime = linkCppRuntime,
+        preprocessorDefinitions = preprocessorDefinitions,
+        defns = defns,
+        dynsigs = dynsigs,
+        dynimpls = dynimpls,
+        resolvedVals = resolvedVals,
+        foundServiceProviders = foundServiceProviders,
+        declarations = declarations,
+        unavailable = unavailable
+      )
+
+    /** The same result with declarations taken from another analysis: the
+     *  analysis of optimized code keeps only definitions the optimizer emitted,
+     *  while layouts of granular builds follow the original ones.
+     */
+    private[scalanative] def withDeclarations(
+        declarations: collection.Map[
+          nir.Global.Top,
+          collection.Map[nir.Global, nir.Defn]
+        ]
+    ): Result = new Result(
+      infos = infos,
+      entries = entries,
+      links = links,
+      linkCppRuntime = linkCppRuntime,
+      preprocessorDefinitions = preprocessorDefinitions,
+      defns = defns,
+      dynsigs = dynsigs,
+      dynimpls = dynimpls,
+      resolvedVals = resolvedVals,
+      foundServiceProviders = foundServiceProviders,
+      declarations = declarations,
+      unavailable = unavailable
+    )
+
+    /** Fields declared by the class itself, in declaration order. */
+    def declaredFields(cls: Class): Seq[nir.Defn.Var] =
+      declarations
+        .get(cls.name)
+        .fold(Seq.empty[nir.Defn.Var])(
+          _.valuesIterator
+            .collect {
+              case defn: nir.Defn.Var
+                  if defn.name.isInstanceOf[nir.Global.Member] =>
+                defn
+            }
+            .toSeq
+        )
+
+    /** Signatures of methods declared by the class or trait itself, abstract or
+     *  not, that subclasses can override: instance methods that are not
+     *  private.
+     */
+    def declaredVirtualMethods(scope: ScopeInfo): Seq[nir.Sig] =
+      declarations
+        .get(scope.name)
+        .fold(Seq.empty[nir.Sig])(
+          _.valuesIterator
+            .collect {
+              case defn @ (_: nir.Defn.Define | _: nir.Defn.Declare)
+                  if isOverridable(defn.name) =>
+                defn.name.asInstanceOf[nir.Global.Member].sig
+            }
+            .toSeq
+        )
+
+    private def isOverridable(name: nir.Global): Boolean = name match {
+      case nir.Global.Member(_, sig) =>
+        sig.isMethod && !sig.isStatic && !sig.isPrivate
+      case _ => false
+    }
 
     lazy val ObjectClass = infos(nir.Rt.Object.name).asInstanceOf[Class]
     lazy val StringClass = infos(nir.Rt.StringName).asInstanceOf[Class]

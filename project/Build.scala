@@ -308,7 +308,14 @@ object Build {
     MultiScalaProject("tools", platform = MultiScalaProject.JVM)
       .settings(
         libraryDependencies ++= Deps.JUnitJvm,
-        forkedJUnitSettings
+        forkedJUnitSettings,
+        // Builds wait for futures without a timeout: fail instead of hanging
+        Test / javaOptions += "-XX:+ExitOnOutOfMemoryError",
+        // Granular builds in tests use their own build cache
+        Test / javaOptions += {
+          val dir = (Test / target).value / "build-cache"
+          s"-Dscala.scalanative.cache.dir=${dir.getAbsolutePath}"
+        }
       )
       .withCommonTools
       .withBuildInfo(Test)

@@ -5,12 +5,17 @@ import scala.util.hashing.MurmurHash3
 
 /** Shape of a lambda created with [[Op.Lambda]]. The linker synthesizes one
  *  class per descriptor, see docs/contrib/nir.md.
+ *
+ *  @param owner
+ *    set by the linker of granular builds, never serialized: the class whose
+ *    lambdas share the synthesized classes
  */
 final case class LambdaDescriptor(
     traits: Seq[Global.Top],
     sam: Sig,
     captureTypes: Seq[Type],
-    bridges: Seq[Sig] = Nil
+    bridges: Seq[Sig] = Nil,
+    owner: Option[Global.Top] = None
 ) {
   require(traits.nonEmpty, "lambda needs to implement at least 1 interface")
 
@@ -30,7 +35,9 @@ final case class LambdaDescriptor(
     )
     Global.Top(
       // Capture codes are upper-case, hash is lower-case hex
-      traits.head.id + LambdaDescriptor.ClassNameInfix + captureCodes +
+      owner
+        .getOrElse(traits.head)
+        .id + LambdaDescriptor.ClassNameInfix + captureCodes +
         java.lang.Integer.toHexString(hash)
     )
   }

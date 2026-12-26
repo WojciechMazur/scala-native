@@ -6,10 +6,20 @@ import java.nio.file.{Path, Paths}
 import scala.annotation.tailrec
 import scala.collection.mutable
 
+/** @param allowUnavailable
+ *    produce a result even if referenced symbols are missing or unsupported,
+ *    listing them in `Result.unavailable`. Used to compile every definition of
+ *    a library, including those no program can link.
+ *  @param libraries
+ *    library units compiled apart. Their code may allocate any of their classes
+ *    and call any method these declare, also on objects of the program.
+ */
 private[linker] class Reach(
     protected val config: build.Config,
     entries: Seq[nir.Global],
-    protected val loader: ClassLoader
+    protected val loader: ClassLoader,
+    protected val allowUnavailable: Boolean = false,
+    libraries: CompiledLibraries = CompiledLibraries.None
 ) extends LinktimeValueResolver
     with LinktimeIntrinsicCallsResolver {
   import Reach._
@@ -39,6 +49,11 @@ private[linker] class Reach(
       pos: nir.SourcePosition
   )
   private val delayedMethods = mutable.Set.empty[DelayedMethod]
+  // Methods that code compiled apart may call, kept by the optimizer
+  private val calledByLibraries = mutable.Set.empty[nir.Global.Member]
+  private val methodsCalledApartOf =
+    mutable.Map.empty[nir.Global.Top, Seq[nir.Sig]]
+  private def granular = config.compilerConfig.useGranularBuild
   private val lambdaDescriptors =
     mutable.Map.empty[nir.Global.Top, nir.LambdaDescriptor]
   private val synthesizedNames = mutable.Set.empty[nir.Global.Top]
@@ -53,7 +68,7 @@ private[linker] class Reach(
   if (injects.nonEmpty) {
     injects.groupBy(_.name.top).foreach {
       case (owner, defns) =>
-        val buf = mutable.Map.empty[nir.Global, nir.Defn]
+        val buf = mutable.LinkedHashMap.empty[nir.Global, nir.Defn]
         loaded.update(owner, buf)
         defns.foreach(defn => buf.update(defn.name, defn))
     }
@@ -68,6 +83,22 @@ private[linker] class Reach(
     .get("scala.scalanative.linker.reachStaticConstructors")
     .flatMap(v => build.BooleanOption.tryParse(v).toOption)
     .forall(_ == true)
+
+  locally {
+    implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
+    // The program lists the enums, code of the runtime looks them up
+    if (loader.isCompiledApart(LinkedEnums.Module))
+      loader.load(LinkedEnums.Module).toSeq.flatten.foreach { defn =>
+        if (LinkedEnums.isLookup(defn.name)) reachGlobal(defn.name)
+      }
+    libraries.enums.foreach { cls =>
+      calledByLibraries += LinkedEnums.valuesMethod(cls)
+      reachGlobal(cls)
+    }
+    libraries.dynsigs.toSeq
+      .sortBy(_.mangle)
+      .foreach(reachDynamicMethodTargets(_))
+  }
 
   loader.classesWithEntryPoints.foreach { clsName =>
     if (reachStaticConstructors)
@@ -104,10 +135,11 @@ private[linker] class Reach(
       case _ => ()
     }
 
-    if (unreachable.isEmpty && unsupported.isEmpty)
+    if (allowUnavailable || (unreachable.isEmpty && unsupported.isEmpty))
       new ReachabilityAnalysis.Result(
         infos = infos,
-        entries = (entries ++ exports.toSeq).distinct,
+        entries = (entries ++ exports.toSeq ++
+          calledByLibraries.toSeq.sorted(nir.Global.globalOrdering)).distinct,
         links = links.toSeq,
         linkCppRuntime = linkCppRuntime,
         preprocessorDefinitions = preprocessorDefinitions.toSeq.sortBy(_.name),
@@ -115,13 +147,18 @@ private[linker] class Reach(
         dynsigs = dynsigs.toSeq.sortBy(_.mangle),
         dynimpls = dynimpls.toSeq.sorted(nir.Global.globalOrdering),
         resolvedVals = resolvedNirValues,
-        foundServiceProviders = foundServiceProviders
+        foundServiceProviders = foundServiceProviders,
+        declarations =
+          if (granular) loaded
+          else Map.empty,
+        unavailable = (unreachable.keySet ++ unsupported.keySet).toSet
       )
     else
       new ReachabilityAnalysis.Failure(
         defns = defns.toSeq,
-        unreachable = unreachable.values.toSeq,
-        unsupportedFeatures = unsupported.values.toSeq,
+        // In symbol order: the maps iterate in hash order
+        unreachable = unreachable.values.toSeq.sortBy(_.name),
+        unsupportedFeatures = unsupported.toSeq.sortBy(_._1).map(_._2),
         foundServiceProviders = foundServiceProviders
       )
   }
@@ -157,7 +194,9 @@ private[linker] class Reach(
     // responds and defaultResponds of every class.
     // Optimizer and codegen may never increase reachability
     // past what's known now, so it's safe to do this.
-    infos.foreach {
+    // Classes of libraries keep them: dependants may call methods inherited
+    // from a dependency that the library itself never calls.
+    if (!allowUnavailable) infos.foreach {
       case (_, cls: Class) =>
         val responds = cls.responds.toArray
         responds.foreach {
@@ -194,7 +233,9 @@ private[linker] class Reach(
         .fold[Unit] {
           if (!ignoreIfUnavailable) addMissing(global)
         } { defns =>
-          val scope = mutable.Map.empty[nir.Global, nir.Defn]
+          // Keep the declaration order, field layouts in granular builds
+          // follow it
+          val scope = mutable.LinkedHashMap.empty[nir.Global, nir.Defn]
           defns.foreach { defn => scope(defn.name) = defn }
           loaded(owner) = scope
         }
@@ -231,7 +272,13 @@ private[linker] class Reach(
         case _                           => None
       }
     implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
-    if (nir.Type.isSyntheticArrayClass(name)) {
+    // Libraries may mention arrays of classes missing from the classpath
+    def isMissingElement = allowUnavailable && {
+      val elem = nir.Type.fromArrayClass(name).get
+      defnOf(nir.Type.classOfClassName(elem)).isEmpty
+    }
+    if (nir.Type.isSyntheticArrayClass(name) && isMissingElement) None
+    else if (nir.Type.isSyntheticArrayClass(name)) {
       val elem = nir.Type.classOfClassName(nir.Type.fromArrayClass(name).get)
       val (parent, skippedTraits) = parentOf(elem) match {
         case Some(nir.Rt.GenericArray.name) =>
@@ -318,6 +365,8 @@ private[linker] class Reach(
       /*  Check methods that were marked to not have any defined targets yet when processing loop.
        *  At this stage they should define at least 1 target, or should be marked as a missing symbol.
        */
+      // Appending to `todo` per method would copy the whole list each time
+      val delayedTargets = List.newBuilder[nir.Global]
       delayedMethods.foreach {
         case DelayedMethod(top, sig, position) =>
           def addMissing() = this.addMissing(top.member(sig))
@@ -330,10 +379,11 @@ private[linker] class Reach(
             if (targets.isEmpty && wasAllocated) {
               addMissing()
             } else {
-              todo ++= targets
+              delayedTargets ++= targets
             }
           }
       }
+      todo ++= delayedTargets.result()
 
       delayedMethods.clear()
       process()
@@ -386,6 +436,7 @@ private[linker] class Reach(
       case defn: nir.Defn.Define =>
         (resolveLinktimeDefine(_))
           .andThen(resolveDefineIntrinsics)
+          .andThen(if (granular) LambdaClasses.withOwners(_) else identity)
           .apply(defn)
 
       case _ => defn
@@ -581,6 +632,41 @@ private[linker] class Reach(
     case _ => ()
   }
 
+  /** The overridable methods that code compiled apart may call on `scope`.
+   *  Libraries leave out methods with missing types in their signatures.
+   */
+  private def methodsCalledApart(scope: ScopeInfo): Seq[nir.Sig] =
+    if (!loader.isCompiledApart(scope.name)) Nil
+    else
+      methodsCalledApartOf.getOrElseUpdate(
+        scope.name,
+        findMethodsCalledApart(scope)
+      )
+
+  private def findMethodsCalledApart(scope: ScopeInfo): Seq[nir.Sig] = {
+    def isKnown(ty: nir.Type): Boolean = ty match {
+      case nir.Type.Ref(name, _, _) =>
+        lookup(name, ignoreIfUnavailable = true).isDefined
+      case nir.Type.Array(ty, _) => isKnown(ty)
+      case _                     => true
+    }
+    def hasKnownTypes(sig: nir.Sig) = sig.unmangled match {
+      case nir.Sig.Method(_, types, _) => types.forall(isKnown)
+      case _                           => true
+    }
+    loaded(scope.name).valuesIterator
+      .collect {
+        case defn @ (_: nir.Defn.Define | _: nir.Defn.Declare) => defn.name
+      }
+      .collect {
+        case nir.Global.Member(_, sig)
+            if sig.isMethod && !sig.isStatic && !sig.isPrivate &&
+              hasKnownTypes(sig) =>
+          sig
+      }
+      .toSeq
+  }
+
   def reachAllocation(
       info: Class
   )(implicit srcPosition: nir.SourcePosition): Unit =
@@ -598,23 +684,26 @@ private[linker] class Reach(
       // calls on all transitive parents.
       val calls = mutable.Set.empty[nir.Sig]
       calls ++= info.calls
+      val callsApart = mutable.Set.empty[nir.Sig]
       def loopParent(parentInfo: Class): Unit = {
         calls ++= parentInfo.calls
+        // Units provide the metadata of their own classes
+        if (!info.isCompiledApart) callsApart ++= methodsCalledApart(parentInfo)
         parentInfo.parent.foreach(loopParent)
         parentInfo.traits.foreach(loopTraits)
       }
       def loopTraits(traitInfo: Trait): Unit = {
         calls ++= traitInfo.calls
+        if (!info.isCompiledApart) callsApart ++= methodsCalledApart(traitInfo)
         traitInfo.traits.foreach(loopTraits)
       }
       info.parent.foreach(loopParent)
       info.traits.foreach(loopTraits)
-      calls.foreach { sig =>
-        def respondImpl = info.responds.get(sig)
-        def defaultImpl = info.defaultResponds.get(sig)
-        respondImpl
-          .orElse(defaultImpl)
-          .foreach(reachGlobal)
+      (calls ++ callsApart).foreach { sig =>
+        info.resolve(sig).foreach { impl =>
+          reachGlobal(impl)
+          if (callsApart.contains(sig)) calledByLibraries += impl
+        }
       }
 
       // 1. Handle all dynamic methods on this class.
@@ -802,7 +891,14 @@ private[linker] class Reach(
   def reachTrait(defn: nir.Defn.Trait): Unit = {
     val nir.Defn.Trait(attrs, name, traits) = defn
     implicit val pos: nir.SourcePosition = defn.pos
-    newInfo(new Trait(attrs, name, traits.flatMap(traitInfo)))
+    newInfo(
+      new Trait(
+        attrs,
+        name,
+        traits.flatMap(traitInfo),
+        isOpen = loader.isOpen(name)
+      )
+    )
     reachAttrs(attrs)
     reachExported(name)
   }
@@ -815,11 +911,14 @@ private[linker] class Reach(
       name,
       parent.map(classInfoOrObject),
       traits.flatMap(traitInfo),
-      isModule = false
+      isModule = false,
+      isCompiledApart = loader.isCompiledApart(name),
+      isOpen = loader.isOpen(name)
     )
     newInfo(info)
     reachAttrs(attrs)
     reachExported(name)
+    if (info.isCompiledApart && !attrs.isAbstract) reachAllocation(info)
     if (parent.contains(LinkedEnums.EnumClass)) onEnumClass(name)
     if (info.isSyntheticArray) info.arrayElement.foreach(reachType)
   }
@@ -827,17 +926,19 @@ private[linker] class Reach(
   def reachModule(defn: nir.Defn.Module): Unit = {
     val nir.Defn.Module(attrs, name, parent, traits) = defn
     implicit val pos: nir.SourcePosition = defn.pos
-    newInfo(
-      new Class(
-        attrs,
-        name,
-        parent.map(classInfoOrObject),
-        traits.flatMap(traitInfo),
-        isModule = true
-      )
+    val info = new Class(
+      attrs,
+      name,
+      parent.map(classInfoOrObject),
+      traits.flatMap(traitInfo),
+      isModule = true,
+      isCompiledApart = loader.isCompiledApart(name),
+      isOpen = loader.isOpen(name)
     )
+    newInfo(info)
     reachAttrs(attrs)
     reachExported(name)
+    if (info.isCompiledApart && !attrs.isAbstract) reachAllocation(info)
   }
 
   def reachAttrs(attrs: nir.Attrs): Unit = {
@@ -1074,6 +1175,7 @@ private[linker] class Reach(
               cls.lambdaDescriptor = Some(desc)
               cls.lambdaImpl = Some(implName)
               reachAllocation(cls)
+              reachLambdaMethods(desc, name)
             }
             true
         }
@@ -1085,14 +1187,31 @@ private[linker] class Reach(
       desc: nir.LambdaDescriptor
   )(implicit srcPosition: nir.SourcePosition): Boolean = {
     val name = desc.genericClassName
-    loadSynthesized(name)(LambdaClasses.synthesizeGeneric(desc))
+    loadSynthesized(name)(
+      LambdaClasses.synthesizeGeneric(desc)(positionOfOwner(desc))
+    )
     classInfo(name).foreach { cls =>
       cls.lambdaDescriptor = Some(desc)
       reachGlobal(desc.implField)
       reachAllocation(cls)
+      reachLambdaMethods(desc, name)
     }
     false
   }
+
+  // Dependencies and dependants of a library may call any method of its lambda
+  private def reachLambdaMethods(
+      desc: nir.LambdaDescriptor,
+      cls: nir.Global.Top
+  )(implicit srcPosition: nir.SourcePosition): Unit =
+    if (granular)
+      (desc.sam +: desc.bridges).foreach(sig => reachGlobal(cls.member(sig)))
+
+  /** The synthesized class of a lambda is emitted with the code of its owner */
+  private def positionOfOwner(desc: nir.LambdaDescriptor): nir.SourcePosition =
+    desc.owner
+      .flatMap(lookup(_, ignoreIfUnavailable = true))
+      .fold(nir.SourcePosition.NoPosition)(_.pos)
 
   /** Re-linking after optimization reuses the (optimized) definitions of a
    *  synthesized class, a classpath class must not take its name
@@ -1115,7 +1234,7 @@ private[linker] class Reach(
       name: nir.Global.Top,
       defns: Seq[nir.Defn]
   ): Unit = {
-    val scope = mutable.Map.empty[nir.Global, nir.Defn]
+    val scope = mutable.LinkedHashMap.empty[nir.Global, nir.Defn]
     defns.foreach(defn => scope(defn.name) = defn)
     loaded(name) = scope
   }
@@ -1132,7 +1251,9 @@ private[linker] class Reach(
           )
       case None =>
         lambdaDescriptors(name) = desc
-        loadSynthesized(name)(LambdaClasses.synthesize(desc))
+        loadSynthesized(name)(
+          LambdaClasses.synthesize(desc)(positionOfOwner(desc))
+        )
         classInfo(name).foreach { cls =>
           cls.lambdaDescriptor = Some(desc)
           // Fields are always written when lowering Op.Lambda
@@ -1182,7 +1303,12 @@ private[linker] class Reach(
           if (!scope.calls.contains(sig)) {
             scope.calls += sig
             track(name.member(sig))
-            val targets = scope.targets(sig)
+            // Instances of classes compiled apart may come from their units
+            val inherited = scope match {
+              case cls: Class if cls.isCompiledApart => cls.resolve(sig)
+              case _                                 => None
+            }
+            val targets = scope.targets(sig) ++ inherited
             if (targets.nonEmpty) targets.foreach(reachGlobal)
             else {
               // At this stage we cannot tell if method target is not defined or not yet reached
@@ -1200,6 +1326,11 @@ private[linker] class Reach(
   )(implicit srcPosition: nir.SourcePosition) = {
     if (!dynsigs.contains(dynsig)) {
       dynsigs += dynsig
+      libraries.methodsOf(dynsig).foreach { impl =>
+        dynimpls += impl
+        reachGlobal(impl.owner)
+        reachGlobal(impl)
+      }
       if (dyncandidates.contains(dynsig)) {
         dyncandidates(dynsig).foreach { impl =>
           dynimpls += impl
@@ -1366,9 +1497,7 @@ private[linker] class Reach(
   }
 
   protected object UnsupportedFeatureExtractor {
-    import UnsupportedFeature._
-    val UnsupportedSymbol =
-      nir.Global.Top("scala.scalanative.runtime.UnsupportedFeature")
+    import UnsupportedFeature.{Class => UnsupportedSymbol, _}
 
     // Add stubs for NIR when checkFeatures is disabled
     val injects: Seq[nir.Defn] =
@@ -1469,9 +1598,12 @@ private[scalanative] object Reach {
   def apply(
       config: build.Config,
       entries: Seq[nir.Global],
-      loader: ClassLoader
+      loader: ClassLoader,
+      allowUnavailable: Boolean = false,
+      libraries: CompiledLibraries = CompiledLibraries.None
   ): ReachabilityAnalysis = {
-    val reachability = new Reach(config, entries, loader)
+    val reachability =
+      new Reach(config, entries, loader, allowUnavailable, libraries)
     reachability.process()
     reachability.processDelayed()
     reachability.checkIncompleteTargets()
@@ -1518,6 +1650,8 @@ private[scalanative] object Reach {
       backtrace: List[BackTraceElement]
   )
   object UnsupportedFeature {
+    val Class = nir.Global.Top("scala.scalanative.runtime.UnsupportedFeature")
+
     sealed abstract class Kind(val details: String)
     case object SystemThreads
         extends Kind(

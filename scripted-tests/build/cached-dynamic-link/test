@@ -1,0 +1,23 @@
+# The first link records the libraries the program needs, the second one is
+# cached by sbt under the output key
+> nativeLink
+> nativeLink
+> forgetToolchainRun
+> nativeLink
+> checkToolchainSkipped
+> run
+
+# The program finds its libraries elsewhere through the library path
+> runWithMovedLibraries
+
+# sbt restores a deleted program, the build cache keeps its libraries
+> deleteProgram
+> nativeLink
+> checkToolchainSkipped
+> run
+
+# Without its libraries, the program links again
+> deleteLibraries
+> nativeLink
+> checkToolchainRan
+> run

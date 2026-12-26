@@ -7,6 +7,9 @@ import xsbti.FileConverter
 
 private[scalanative] object PluginCompat {
   type FileRef = java.io.File
+
+  /** sbt 1 runs tasks every time, `Build.buildCached` skips unchanged links. */
+  final val cachesTasks = false
   type NioPath = java.nio.file.Path
 
   def toNioPath(out: FileRef)(implicit conv: FileConverter): NioPath =
@@ -22,6 +25,19 @@ private[scalanative] object PluginCompat {
 
   def toScalacOptionPath(path: NioPath)(implicit conv: FileConverter): String =
     path.toAbsolutePath().toString()
+
+  /** Links the binary of a link task, see `nativeLinkSettings`. */
+  lazy val nativeLinkRun =
+    taskKey[() => NioPath]("Links the binary of a native link task")
+
+  /** The link task `key`, run every time. */
+  def nativeLinkSettings(
+      key: TaskKey[FileRef],
+      outputKey: TaskKey[String],
+      tag: Tags.Tag
+  ): Seq[Setting[_]] = Seq(
+    key := Def.task((key / nativeLinkRun).value().toFile()).tag(tag).value
+  )
 
   val sbtVersionBaseSettings = Seq[Setting[_]](
     Keys.crossVersion := ScalaNativeCrossVersion.binary,

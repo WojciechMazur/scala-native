@@ -891,7 +891,14 @@ private[linker] class Reach(
   def reachTrait(defn: nir.Defn.Trait): Unit = {
     val nir.Defn.Trait(attrs, name, traits) = defn
     implicit val pos: nir.SourcePosition = defn.pos
-    newInfo(new Trait(attrs, name, traits.flatMap(traitInfo)))
+    newInfo(
+      new Trait(
+        attrs,
+        name,
+        traits.flatMap(traitInfo),
+        isOpen = loader.isOpen(name)
+      )
+    )
     reachAttrs(attrs)
     reachExported(name)
   }
@@ -905,7 +912,8 @@ private[linker] class Reach(
       parent.map(classInfoOrObject),
       traits.flatMap(traitInfo),
       isModule = false,
-      isCompiledApart = loader.isCompiledApart(name)
+      isCompiledApart = loader.isCompiledApart(name),
+      isOpen = loader.isOpen(name)
     )
     newInfo(info)
     reachAttrs(attrs)
@@ -924,7 +932,8 @@ private[linker] class Reach(
       parent.map(classInfoOrObject),
       traits.flatMap(traitInfo),
       isModule = true,
-      isCompiledApart = loader.isCompiledApart(name)
+      isCompiledApart = loader.isCompiledApart(name),
+      isOpen = loader.isOpen(name)
     )
     newInfo(info)
     reachAttrs(attrs)

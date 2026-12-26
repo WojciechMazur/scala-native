@@ -196,8 +196,20 @@ private[scalanative] class Metadata(
    *  only know it of final classes: other libraries may extend the rest.
    */
   def isLeaf(cls: Class): Boolean =
-    if (granular) cls.attrs.isFinal && !cls.hasRuntimeSubclasses
-    else cls.isLeaf
+    if (isClosed(cls)) cls.isLeaf
+    else cls.attrs.isFinal && !cls.hasRuntimeSubclasses
+
+  /** Whether every subtype of `info` is known. In granular builds only of types
+   *  of the program: libraries compiled before it cannot extend them.
+   */
+  def isClosed(info: ScopeInfo): Boolean =
+    !granular || (!info.isOpen && !isArray(info))
+
+  // Other libraries, and programs at runtime, have more array classes
+  private def isArray(info: ScopeInfo): Boolean = info match {
+    case cls: Class => cls.isSyntheticArray
+    case trt: Trait => isArrayMarker(trt)
+  }
 
   /** Overridable methods declared by the class, or by its traits for their
    *  default implementations, sorted by mangled signature.
@@ -256,20 +268,20 @@ private[scalanative] class Metadata(
    *  used by generated code only: RTTI does not record it.
    */
   def alwaysAtHomeSlot(trt: Trait): Boolean =
-    !granular && !displacedTraits.contains(trt)
+    isClosed(trt) && !displacedTraits.contains(trt)
 
   /** Largest number of slots, in any class of the program, between the slot
    *  where the lookup of `trt` starts and the one holding it. A whole-program
    *  fact used by generated code.
    */
   def maxDisplacement(trt: Trait): Int =
-    if (granular) Int.MaxValue else displacedTraits.getOrElse(trt, 0)
+    if (isClosed(trt)) displacedTraits.getOrElse(trt, 0) else Int.MaxValue
 
   /** No class of the program shifts the key of `trt` in its itable, so lookups
    *  start at key & mask. A whole-program fact used by generated code.
    */
   def neverShifted(trt: Trait): Boolean =
-    !granular && !shiftedTraits.contains(trt)
+    isClosed(trt) && !shiftedTraits.contains(trt)
 
   /** Key of a trait in itables, see StableHash.traitKey */
   def traitKey(trt: Trait): Int = traitKeys(trt)

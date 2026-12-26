@@ -97,6 +97,106 @@ class ProgramLinkTest {
     )
   )
 
+  // The optimizer of `dep` and `lib` knows no subtype of theirs
+  @Test def programsExtendClassesWithoutSubclasses(): Unit = check(
+    Project(
+      dep =
+        """package dep
+          |class Shape {
+          |  def sides: Int = 0
+          |  def describe(): String = "shape" + sides
+          |}
+          |trait Visitor { def visit(shape: Shape): String }
+          |object Shapes {
+          |  val default = new Shape
+          |  def kind(shape: Shape): String =
+          |    if (shape.getClass == classOf[Shape]) "exact" else "subclass"
+          |  def twice(shape: Shape): Int = shape.sides + shape.sides
+          |  def isShape(any: AnyRef): Boolean = any.isInstanceOf[Shape]
+          |}""".stripMargin,
+      lib =
+        """package lib
+          |class OnlyVisitor extends dep.Visitor {
+          |  def visit(shape: dep.Shape) = shape.describe()
+          |}
+          |object Api {
+          |  def run(shape: dep.Shape, visitor: dep.Visitor): String =
+          |    visitor.visit(shape) + dep.Shapes.twice(shape) +
+          |      dep.Shapes.kind(shape) + dep.Shapes.isShape(shape) +
+          |      isOnly(visitor)
+          |  def isOnly(any: AnyRef): Boolean = any.isInstanceOf[OnlyVisitor]
+          |}""".stripMargin,
+      app = main(
+        """println(lib.Api.run(new Square, new Loud))
+          |println(lib.Api.run(dep.Shapes.default, new lib.OnlyVisitor))
+          |println(lib.Api.run(new dep.Shape, new Quiet))""".stripMargin,
+        """class Square extends dep.Shape { override def sides = 4 }
+          |class Quiet extends lib.OnlyVisitor {
+          |  override def visit(shape: dep.Shape) = "quiet"
+          |}
+          |class Loud extends dep.Visitor {
+          |  def visit(shape: dep.Shape) = shape.describe() + "!"
+          |}""".stripMargin
+      ),
+      expected = Seq(
+        "shape4!8subclasstruefalse",
+        "shape00exacttruetrue",
+        "quiet0exacttruetrue"
+      )
+    )
+  )
+
+  // Every subtype of the types of a program is known, unlike those of libraries
+  @Test def typesOfPrograms(): Unit = check(
+    Project(
+      dep =
+        """package dep
+          |trait Marker
+          |class Base { def id: Int = 1 }""".stripMargin,
+      lib =
+        """package lib
+          |object Api {
+          |  def isMarked(any: Any): Boolean = any.isInstanceOf[dep.Marker]
+          |  def id(base: dep.Base): Int = base.id
+          |}""".stripMargin,
+      app = main(
+        """val shapes = Seq[Shape](new Circle, new Square, new Cube, Unit1)
+          |println(shapes.map(_.area).mkString(","))
+          |println(shapes.map(_.name).mkString(","))
+          |println(shapes.map {
+          |  case s: Solid  => "solid" + s.faces
+          |  case s: Square => "square" + s.id
+          |  case _: Shape  => "shape"
+          |}.mkString(","))
+          |println(shapes.map(lib.Api.isMarked(_)).mkString(","))
+          |println(shapes.collect { case b: dep.Base => lib.Api.id(b) }.sum)
+          |val arrays = Array[Shape](new Cube, new Cube)
+          |println("" + arrays.isInstanceOf[Array[Shape]] + " " + arrays.map(_.area).sum)
+          |""".stripMargin,
+        """trait Shape { def area: Int; def name: String = "shape" }
+          |trait Solid extends Shape { def faces: Int }
+          |class Circle extends Shape { def area = 3 }
+          |class Square extends dep.Base with Shape with dep.Marker {
+          |  def area = 4
+          |  override def id = 2
+          |}
+          |final class Cube extends Square with Solid {
+          |  override def name = "cube"
+          |  def faces = 6
+          |}
+          |object Unit1 extends Shape { def area = 1 }""".stripMargin
+      ),
+      expected = Seq(
+        "3,4,4,1",
+        "shape,shape,cube,shape",
+        "shape,square2,solid6,shape",
+        "false,true,true,false",
+        "4",
+        "true 8"
+      )
+    )
+  )
+
   @Test def constructorsOfLibraryModulesAreRun(): Unit = check(
     Project(
       dep =

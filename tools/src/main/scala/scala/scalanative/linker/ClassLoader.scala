@@ -25,6 +25,9 @@ sealed abstract class ClassLoader {
    */
   def isCompiledApart(cls: nir.Global.Top): Boolean = false
 
+  /** Whether code compiled apart may extend the class. */
+  def isOpen(cls: nir.Global.Top): Boolean = isCompiledApart(cls)
+
 }
 
 object ClassLoader {
@@ -81,6 +84,7 @@ object ClassLoader {
         Iterable[nir.Global.Top]
       ]
   ) extends ClassLoader {
+    override def isOpen(cls: nir.Global.Top): Boolean = true
     lazy val classesWithEntryPoints: Iterable[nir.Global.Top] =
       underlying.classesWithEntryPoints.filter(owned)
 
@@ -132,6 +136,9 @@ object ClassLoader {
   }
 
   private final class Remembering(underlying: ClassLoader) extends ClassLoader {
+    override def isCompiledApart(cls: nir.Global.Top): Boolean =
+      underlying.isCompiledApart(cls)
+    override def isOpen(cls: nir.Global.Top): Boolean = underlying.isOpen(cls)
     private val loaded =
       new java.util.concurrent.ConcurrentHashMap[nir.Global.Top, Option[
         Seq[nir.Defn]

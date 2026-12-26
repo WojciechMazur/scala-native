@@ -24,6 +24,9 @@ sealed abstract class ScopeInfo extends Info {
 
   def isClass: Boolean = this.isInstanceOf[Class]
   def isTrait: Boolean = this.isInstanceOf[Trait]
+
+  /** Code compiled apart may have subtypes that the analysis does not know */
+  def isOpen: Boolean
   def is(info: ScopeInfo): Boolean
   def targets(sig: nir.Sig): mutable.Set[nir.Global.Member]
   def implementors: mutable.SortedSet[Class]
@@ -73,7 +76,8 @@ final class Unavailable(val name: nir.Global) extends Info {
 final class Trait(
     val attrs: nir.Attrs,
     val name: nir.Global.Top,
-    val traits: Seq[Trait]
+    val traits: Seq[Trait],
+    val isOpen: Boolean = false
 )(implicit
     val position: nir.SourcePosition
 ) extends ScopeInfo {
@@ -111,7 +115,8 @@ final class Class(
     val parent: Option[Class],
     val traits: Seq[Trait],
     val isModule: Boolean,
-    val isCompiledApart: Boolean = false
+    val isCompiledApart: Boolean = false,
+    val isOpen: Boolean = false
 )(implicit val position: nir.SourcePosition)
     extends ScopeInfo {
   val implementors = mutable.SortedSet[Class](this)
@@ -137,12 +142,10 @@ final class Class(
    */
   def hasRuntimeSubclasses: Boolean = name == nir.Rt.ObjectArray.name
 
-  /** Whether every instance of this class has exactly this class. Classes
-   *  compiled apart may have subclasses the program does not reach.
-   */
+  /** Whether every instance of this class has exactly this class. */
   def isLeaf: Boolean =
     subclasses.isEmpty && !hasRuntimeSubclasses &&
-      (!isCompiledApart || attrs.isFinal)
+      (!isOpen || attrs.isFinal)
 
   lazy val fields: Seq[Field] = {
     val out = mutable.UnrolledBuffer.empty[Field]

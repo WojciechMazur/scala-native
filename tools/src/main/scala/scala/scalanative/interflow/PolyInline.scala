@@ -18,7 +18,7 @@ private[interflow] trait PolyInline { self: Interflow =>
       value match {
         case DelayedRef(op: nir.Op.Method) =>
           mode match {
-            case _ if granular =>
+            case _ if !hasKnownTargets(op) =>
               // Depends on the classes allocated in the whole program
               None
 
@@ -54,6 +54,19 @@ private[interflow] trait PolyInline { self: Interflow =>
           }
         case _ => None
       }
+    }
+  }
+
+  private def hasKnownTargets(op: nir.Op.Method)(implicit
+      state: State
+  ): Boolean = !granular || {
+    val objty = op.obj match {
+      case InstanceRef(ty) => ty
+      case obj             => obj.ty
+    }
+    objty match {
+      case ScopeRef(scope) => isClosed(scope, op.sig)
+      case _               => false
     }
   }
 

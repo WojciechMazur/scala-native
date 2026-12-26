@@ -310,11 +310,7 @@ class ProgramLinkTest {
           |println(dep.Api.sum(created))""".stripMargin,
         "class App extends dep.Padded { var own: Long = 100L }"
       ),
-      config = _.withLinktimeProperties(
-        Map(
-          "scala.scalanative.meta.linktimeinfo.contendedPaddingWidth" -> 256
-        )
-      ),
+      config = _.withLinktimeProperties(paddingWidth).withOptimize(false),
       expected = Seq("111", "7")
     )
   )

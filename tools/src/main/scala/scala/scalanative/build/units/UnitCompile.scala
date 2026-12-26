@@ -15,6 +15,7 @@ import scala.scalanative.codegen.ExcludedMethods.{
   isMethod, referencesOf, withTraps
 }
 import scala.scalanative.codegen.llvm.CodeGen
+import scala.scalanative.interflow.Interflow
 import scala.scalanative.linker.{
   ClassLoader, LinkedEnums, LinktimeIntrinsicCallsResolver, Reach,
   ReachabilityAnalysis
@@ -206,7 +207,7 @@ private[scalanative] object UnitCompile {
       manifest
     }
   }
-  final val FormatVersion = 19
+  final val FormatVersion = 20
 
   /** Compiles the library units of `partition`, dependencies first, as stored
    *  actions. Returns them by index in the partition, library units only.
@@ -341,7 +342,7 @@ private[scalanative] object UnitCompile {
         .find(_.getFileName.toString == name)
         .orElse(Some(entry.resolveSibling(name)).filter(Files.exists(_)))
     }
-    config
+    optimized(config, entries)
       .withClassPath(entries)
       .withModuleClassPath(Nil)
       .withSourcesClassPath(sources)
@@ -355,8 +356,6 @@ private[scalanative] object UnitCompile {
           .withCheck(false)
           .withCheckFatalWarnings(false)
           .withDump(false)
-          // The optimizer runs on programs only
-          .withOptimize(true)
           .withOptimizerConfig(OptimizerConfig.empty)
           .withIncrementalCompilation(true)
       }
@@ -397,10 +396,22 @@ private[scalanative] object UnitCompile {
   /** Sources of a module of the project being built are found in the working
    *  directory, other libraries never take theirs from it.
    */
-  private def isLocal(unit: BuildUnit): Boolean = {
+  private def isLocal(unit: BuildUnit): Boolean =
+    isLocal(unit.entries.map(_._1))
+  private def isLocal(entries: Seq[Path]): Boolean = {
     val cwd = Paths.get("").toAbsolutePath()
-    unit.entries.exists(_._1.toAbsolutePath().normalize().startsWith(cwd))
+    entries.exists(_.toAbsolutePath().normalize().startsWith(cwd))
   }
+
+  /** Clang optimizes the code of libraries in debug builds: they are compiled
+   *  once, modules of the project after each change.
+   */
+  private[build] def optimized(config: Config, entries: Seq[Path]): Config =
+    if (config.compilerConfig.optimize && config.mode == Mode.debug &&
+        (!isLocal(entries) || Discover.granularOptimizesModules()))
+      // Options of the user come later and win
+      config.withCompilerConfig(_.withCompileOptions("-O1" +: _))
+    else config
 
   private def compileUnit(
       programConfig: Config,
@@ -614,7 +625,23 @@ private[scalanative] object UnitCompile {
       .flatMap(_.manifest.exports)
       .filterNot(isArrayClass)
       .toSet
-    val (analyzed, unanalyzed) = withoutUnanalyzed(analysis)
+    val (loaded, unanalyzed) = withoutUnanalyzed(analysis)
+    val analyzed =
+      if (!config.compilerConfig.optimize) loaded
+      else
+        config.logger.time(s"Optimizing ${describe(unit)}")(
+          loaded.withDefns(
+            Await.result(
+              // Other modes inline small methods, also those excluded below:
+              // their callers would be excluded as well
+              Interflow.optimize(
+                config.withCompilerConfig(_.withMode(Mode.debug)),
+                loaded
+              ),
+              Duration.Inf
+            )
+          )
+        )
     val (meta, lowered, unlowered) = Await.result(
       CodeGen.lowerUnit(config, analyzed, provided),
       Duration.Inf

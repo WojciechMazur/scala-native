@@ -81,7 +81,6 @@ class UnitReuseTest {
         main = "Other",
         directory = "other",
         config = _.withBaseName("another")
-          .withOptimize(false)
           .withCheck(true)
           .withEmbedResources(true)
           .withServiceProviders(Map("unknown.Service" -> Seq("unknown.Impl")))
@@ -150,15 +149,19 @@ class UnitReuseTest {
 
   @Test def changedSettingsCompileUnitsAgain(): Unit = withBuilds { builds =>
     import builds._
-    assertCompiled(initial, "dep", "lib")
+    // Each setting compiles the runtime again, faster if not optimized
+    val unoptimized = initial.copy(config = _.withOptimize(false))
+    assertCompiled(unoptimized, "dep", "lib")
     Seq[NativeConfig => NativeConfig](
       _.withGC(GC.none),
-      _.withLinktimeProperties(Map("some.property" -> true)),
+      _.withLinktimeProperties(paddingWidth),
       // Without `checkFeatures` methods starting threads are kept, and throw
       _.withMultithreading(false).withCheckFeatures(false),
-      _.withMultithreading(false)
+      _.withMultithreading(false),
+      _.withOptimize(true)
     ).foreach { change =>
-      assertCompiled(initial.copy(config = change), "dep", "lib")
+      val config = unoptimized.config.andThen(change)
+      assertCompiled(initial.copy(config = config), "dep", "lib")
     }
   }
 
@@ -168,6 +171,7 @@ class UnitReuseTest {
       builds.assertCompiled(
         initial.copy(config =
           _.withDynamicLibraries(true)
+            .withOptimize(false)
             .withMultithreading(false)
             .withCheckFeatures(false)
         ),
@@ -289,6 +293,9 @@ class UnitReuseTest {
 }
 
 object UnitReuseTest {
+  private[units] val paddingWidth: Map[String, Any] =
+    Map("scala.scalanative.meta.linktimeinfo.contendedPaddingWidth" -> 256)
+
   final case class Project(
       dep: String,
       lib: String,

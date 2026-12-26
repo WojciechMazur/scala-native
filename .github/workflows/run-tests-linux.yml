@@ -63,12 +63,19 @@ jobs:
           - name: whole program (3)
             units: false
             dynamic: false
-          - name: static units (3)
+            optimize-modules: false
+          - name: static units (3, optimized)
             units: true
             dynamic: false
+            optimize-modules: true
           - name: dynamic units (3)
             units: true
             dynamic: true
+            optimize-modules: false
+          - name: dynamic units (3, optimized)
+            units: true
+            dynamic: true
+            optimize-modules: true
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/linux-setup-env
@@ -85,6 +92,7 @@ jobs:
           SCALANATIVE_GRANULAR: true
           SCALANATIVE_GRANULAR_UNITS: ${{ matrix.units }}
           SCALANATIVE_GRANULAR_DYNAMIC: ${{ matrix.dynamic }}
+          SCALANATIVE_GRANULAR_OPTIMIZE_MODULES: ${{ matrix.optimize-modules }}
         run: sbt "test-runtime-native 3"
 
   runtime-extended:

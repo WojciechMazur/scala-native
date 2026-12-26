@@ -3,6 +3,7 @@ package scala.tools.partest.scalanative
 import java.io.{File, IOException, PrintWriter, StringWriter}
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.{Executors, LinkedBlockingDeque, TimeUnit}
 
 import scala.collection.mutable
@@ -11,6 +12,7 @@ import scala.concurrent.{Await, ExecutionContext, Future}
 import scala.util.control.NonFatal
 
 import scala.scalanative.build._
+import scala.scalanative.linker.LinkingException
 import scala.scalanative.util.Scope
 
 /** Links and executes the compiled tests as native programs */
@@ -21,6 +23,10 @@ object NativeRunner {
     case Timeout(output: String)
   }
 
+  private val baseDirsCount = new AtomicInteger()
+  private def newBaseDir(): Path =
+    PartestOptions.workDir.resolve(s"build-${baseDirsCount.incrementAndGet()}")
+
   /** Base directories of the builds, every one is used by a single build at the
    *  time. They are reused, because most of the build time of a small program
    *  is spent on compiling the native libraries, e.g. the garbage collector.
@@ -28,8 +34,7 @@ object NativeRunner {
    */
   private val baseDirs = {
     val dirs = new LinkedBlockingDeque[Path]()
-    for (idx <- 1 to PartestOptions.parallelism)
-      dirs.add(PartestOptions.workDir.resolve(s"build-$idx"))
+    for (_ <- 1 to PartestOptions.parallelism) dirs.add(newBaseDir())
     dirs
   }
 
@@ -59,11 +64,22 @@ object NativeRunner {
    */
   def run(classesDir: Path): Result = {
     val baseDir = baseDirs.takeFirst()
+    var nextBaseDir = baseDir
     try {
       Files.createDirectories(baseDir)
       val log = new BuildLog
       try {
-        val executable = link(classesDir, baseDir, log.logger)
+        val executable =
+          try link(classesDir, baseDir, log.logger)
+          catch {
+            // Thrown before anything is compiled
+            case ex: LinkingException => throw ex
+            case ex: Throwable        =>
+              // Failed or interrupted, the build might be still running or have
+              // running clang processes overwriting the files of the next build
+              nextBaseDir = newBaseDir()
+              throw ex
+          }
         execute(executable)
       } catch {
         case NonFatal(ex) =>
@@ -71,7 +87,7 @@ object NativeRunner {
           ex.printStackTrace(new PrintWriter(stackTrace, true))
           Result.Failure("linking failed", s"${log.result()}$stackTrace")
       }
-    } finally baseDirs.addFirst(baseDir)
+    } finally baseDirs.addFirst(nextBaseDir)
   }
 
   private def link(classesDir: Path, baseDir: Path, logger: Logger): Path = {
@@ -108,8 +124,9 @@ object NativeRunner {
     outputReader.start()
 
     val finished =
-      process.waitFor(PartestOptions.timeoutSeconds, TimeUnit.SECONDS)
-    if (!finished) process.destroyForcibly().waitFor()
+      try process.waitFor(PartestOptions.timeoutSeconds, TimeUnit.SECONDS)
+      finally process.destroyForcibly() // timeout or interrupted
+    process.waitFor()
     // Stream might be still opened by the not finished child processes
     outputReader.join(5000)
 

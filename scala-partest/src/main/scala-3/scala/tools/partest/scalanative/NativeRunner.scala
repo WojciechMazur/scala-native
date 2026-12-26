@@ -125,7 +125,11 @@ object NativeRunner {
 
     val finished =
       try process.waitFor(PartestOptions.timeoutSeconds, TimeUnit.SECONDS)
-      finally process.destroyForcibly() // timeout or interrupted
+      finally {
+        // Timeout or interrupted. Destroying a finished process would close its
+        // output before everything is read
+        if (process.isAlive()) process.destroyForcibly()
+      }
     process.waitFor()
     // Stream might be still opened by the not finished child processes
     outputReader.join(5000)

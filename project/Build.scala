@@ -1526,8 +1526,8 @@ object Build {
           libraryDependencies ++= {
             if (shouldPartest.value) Seq(Deps.ScalaCheckNative % "test") else Nil
           },
-          // Published ScalaCheck contains NIR of older plugin, rejected by the checks
-          nativeConfig ~= { _.withCheck(false) }
+          // Published ScalaCheck contains NIR of older plugin, reported by the checks
+          nativeConfig ~= { _.withCheckFatalWarnings(false) }
         )
       case _ => identity
     }

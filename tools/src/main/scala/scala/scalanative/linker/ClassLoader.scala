@@ -25,6 +25,11 @@ sealed abstract class ClassLoader {
    */
   def isCompiledApart(cls: nir.Global.Top): Boolean = false
 
+  /** Whether code not loaded here may extend the class. False only for the own
+   *  types of a program linked with library units.
+   */
+  def isOpen(cls: nir.Global.Top): Boolean = true
+
 }
 
 object ClassLoader {
@@ -57,6 +62,7 @@ object ClassLoader {
   ) extends ClassLoader {
     override def isCompiledApart(cls: nir.Global.Top): Boolean =
       compiledApart.contains(cls)
+    override def isOpen(cls: nir.Global.Top): Boolean = isCompiledApart(cls)
     def classesWithEntryPoints: Iterable[nir.Global.Top] =
       underlying.classesWithEntryPoints
     def definedServicesProviders
@@ -132,6 +138,9 @@ object ClassLoader {
   }
 
   private final class Remembering(underlying: ClassLoader) extends ClassLoader {
+    override def isCompiledApart(cls: nir.Global.Top): Boolean =
+      underlying.isCompiledApart(cls)
+    override def isOpen(cls: nir.Global.Top): Boolean = underlying.isOpen(cls)
     private val loaded =
       new java.util.concurrent.ConcurrentHashMap[nir.Global.Top, Option[
         Seq[nir.Defn]
@@ -152,6 +161,8 @@ object ClassLoader {
   ) extends ClassLoader {
     override def isCompiledApart(cls: nir.Global.Top): Boolean =
       compiledApart.contains(cls)
+    override def isOpen(cls: nir.Global.Top): Boolean =
+      compiledApart.isEmpty || isCompiledApart(cls)
 
     private val scopes = {
       val out =

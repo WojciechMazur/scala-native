@@ -1505,7 +1505,7 @@ private[scalanative] object Lower {
         // about the classes of other libraries. Methods that cannot be
         // overridden, such as private ones or compiler-generated accessors
         // called with a public signature, still have a single target.
-        if (meta.granular && sig.isMethod && !sig.isStatic && !sig.isPrivate &&
+        if (!meta.isClosed(scope) && sig.isMethod && !sig.isStatic && !sig.isPrivate &&
             hasDispatchSlot)
           genVirtualLookup()
         else

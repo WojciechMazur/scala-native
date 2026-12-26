@@ -193,6 +193,18 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
    */
   protected def granular: Boolean = config.compilerConfig.useGranularBuild
 
+  /** Whether every subtype of `scope` is known: in granular builds only of
+   *  types of the program, libraries compiled before it cannot extend them.
+   */
+  def isClosed(scope: ScopeInfo): Boolean =
+    !granular || !scope.isOpen
+
+  /** Whether also the method each of them has for `sig` is known. */
+  def isClosed(scope: ScopeInfo, sig: nir.Sig): Boolean =
+    isClosed(scope) && (!granular || scope.implementors.forall { cls =>
+      !cls.allocated || cls.resolve(sig).isDefined
+    })
+
   // Library (classpath entry) of the method being optimized
   private val currentUnitTl =
     ThreadLocal.withInitial(() => Option.empty[java.nio.file.Path])

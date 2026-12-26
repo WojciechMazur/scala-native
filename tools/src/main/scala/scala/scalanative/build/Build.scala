@@ -285,7 +285,10 @@ object Build {
         config,
         analysis,
         cache,
-        entry => compiledUnits.exists(_.holdsNativeCode(entry))
+        entry => compiledUnits.exists(_.holdsNativeCode(entry)),
+        (config, entry) =>
+          if (compiledUnits.isEmpty) config
+          else units.UnitCompile.optimized(config, Seq(entry))
       ).map(_ ++ compiledUnits.flatMap(_.sections).headOption)
 
     Future
@@ -492,6 +495,8 @@ object Build {
    *    the result from the linker
    *  @param cache
    *    the build cache to compile through, if any
+   *  @param configOf
+   *    the configuration to compile the native code of a library with
    *  @return
    *    the paths to the compiled objects
    */
@@ -499,14 +504,15 @@ object Build {
       config: Config,
       analysis: ReachabilityAnalysis.Result,
       cache: Option[store.BuildCache] = None,
-      compiledApart: Path => Boolean = _ => false
+      compiledApart: Path => Boolean = _ => false,
+      configOf: (Config, Path) => Config = (config, _) => config
   )(implicit ec: ExecutionContext): Future[Seq[Path]] = {
     import NativeLib.{findNativeLibs, compileNativeLibrary}
     Future
       .traverse(
         findNativeLibs(config).filterNot(lib => compiledApart(lib.src))
-      )(
-        compileNativeLibrary(config, analysis, _, cache)
+      )(lib =>
+        compileNativeLibrary(configOf(config, lib.src), analysis, lib, cache)
       )
       .map(_.flatten)
   }

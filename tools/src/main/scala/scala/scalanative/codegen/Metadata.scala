@@ -30,6 +30,12 @@ private[scalanative] class Metadata(
   final val keepFramePointers: Boolean =
     buildConfig.keepsFramePointers
 
+  /** Clang optimizes libraries of debug builds, without losing the frames of
+   *  their methods from stack traces.
+   */
+  final val keepStackFrames: Boolean =
+    granular && !wholeProgram && config.mode == build.Mode.Debug
+
   /** Whole-program facts that code generation reads besides the definitions
    *  emitted to a file. Files generated with other facts are not reused, see
    *  IncrementalCodeGenContext.

@@ -413,6 +413,12 @@ private[codegen] abstract class AbstractCodeGen(
     // See Metadata.keepFramePointers
     if (meta.keepFramePointers && !isDecl)
       fn += ir.Attribute.Str("frame-pointer", "non-leaf")
+    if (meta.keepStackFrames && !isDecl) {
+      fn += ir.Attribute.Str("disable-tail-calls", "true")
+      if (attrs.opt != nir.Attr.NoOpt &&
+          attrs.inlineHint == nir.Attr.MayInline)
+        add(ir.AttributeKind.NoInline)
+    }
     moduleBuilder.attributes.list(
       fn = moduleBuilder.attributes.set(fn.toSeq: _*),
       ret = returnAttrs(retty)

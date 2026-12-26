@@ -48,6 +48,13 @@ object Discover {
   private[scalanative] def granularUnits(): Boolean =
     getenv("SCALANATIVE_GRANULAR_UNITS").forall(_.toBoolean)
 
+  /** Whether clang optimizes also the modules of the project in granular debug
+   *  builds, as it does libraries, from the
+   *  SCALANATIVE_GRANULAR_OPTIMIZE_MODULES env var, off by default.
+   */
+  private[scalanative] def granularOptimizesModules(): Boolean =
+    getenv("SCALANATIVE_GRANULAR_OPTIMIZE_MODULES").exists(_.toBoolean)
+
   /** Directory of the build cache shared by granular builds on this machine:
    *  the SCALANATIVE_CACHE_DIR env var or the `scala.scalanative.cache.dir`
    *  system property, `off` disables the cache. Defaults to `scala-native/v1`

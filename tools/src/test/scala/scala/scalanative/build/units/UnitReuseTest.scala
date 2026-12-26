@@ -81,7 +81,6 @@ class UnitReuseTest {
         main = "Other",
         directory = "other",
         config = _.withBaseName("another")
-          .withOptimize(false)
           .withCheck(true)
           .withEmbedResources(true)
           .withServiceProviders(Map("unknown.Service" -> Seq("unknown.Impl")))
@@ -156,7 +155,8 @@ class UnitReuseTest {
       _.withLinktimeProperties(Map("some.property" -> true)),
       // Without `checkFeatures` methods starting threads are kept, and throw
       _.withMultithreading(false).withCheckFeatures(false),
-      _.withMultithreading(false)
+      _.withMultithreading(false),
+      _.withOptimize(false)
     ).foreach { change =>
       assertCompiled(initial.copy(config = change), "dep", "lib")
     }

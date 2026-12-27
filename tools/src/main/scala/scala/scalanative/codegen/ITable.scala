@@ -72,8 +72,15 @@ private[codegen] object ITable {
       val keys = traits.map(meta.traitKey)
       val minSize = OpenAddressing.nextPowerOfTwo(traits.size * 2)
       def start(key: Int, size: Int, shift: Int) = (key >>> shift) & (size - 1)
-      def collisionFree(size: Int, shift: Int) =
-        keys.map(start(_, size, shift)).distinct.size == keys.size
+      def collisionFree(size: Int, shift: Int) = {
+        val used = new Array[Boolean](size)
+        keys.forall { key =>
+          val pos = start(key, size, shift)
+          val free = !used(pos)
+          used(pos) = true
+          free
+        }
+      }
       // The smallest table, then the smallest shift, in which every trait is
       // found on the first probe
       val candidates = for {

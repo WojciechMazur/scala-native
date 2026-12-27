@@ -361,6 +361,20 @@ object ReachabilityAnalysis {
       unavailable = unavailable
     )
 
+    /** What compiling native code reads of the result, without the rest. */
+    private[scalanative] def ofNativeCode: Result = new Result(
+      infos = mutable.Map.empty,
+      entries = Nil,
+      links = links,
+      linkCppRuntime = linkCppRuntime,
+      preprocessorDefinitions = preprocessorDefinitions,
+      defns = Nil,
+      dynsigs = Nil,
+      dynimpls = Nil,
+      resolvedVals = mutable.Map.empty,
+      foundServiceProviders = foundServiceProviders
+    )
+
     /** The same result with other definitions. */
     private[scalanative] def withDefns(defns: Seq[nir.Defn]): Result =
       new Result(

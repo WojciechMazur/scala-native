@@ -73,7 +73,12 @@ object CodeGen {
           else {
             // Library code compiled apart may refer to members the program
             // never reached, such as inherited methods in virtual tables
-            val (declarations, _) = declareMissing(analysis, lowered, lowered)
+            val references = lowered.iterator.flatMap {
+              case _: nir.Defn.Declare => Nil
+              case defn                => ExcludedMethods.referencesOf(defn)
+            }
+            val (declarations, _) =
+              declareMissing(analysis, references, lowered)
             emit(
               config,
               ExcludedMethods.link(
@@ -94,13 +99,13 @@ object CodeGen {
         .map(emit(config, _, lowerDefinitions = true, program))
   }
 
-  /** Declarations of the symbols `defns` refer to without defining or declaring
-   *  them, taken from the classes the analysis loaded. Returns them lowered,
-   *  and the symbols that could not be found.
+  /** Declarations of the symbols among `references` that are not in `env`,
+   *  taken from the classes the analysis loaded. Returns them lowered, and the
+   *  symbols that could not be found.
    */
   private[scalanative] def declareMissing(
       analysis: ReachabilityAnalysis.Result,
-      defns: Seq[nir.Defn],
+      references: Iterator[nir.Global],
       env: Seq[nir.Defn]
   )(implicit
       meta: CodeGenMetadata,
@@ -108,20 +113,7 @@ object CodeGen {
   ): (Seq[nir.Defn], Set[nir.Global]) = {
     val known = env.map(_.name: nir.Global).toSet
     val missing = mutable.HashSet.empty[nir.Global]
-    val traverse = new nir.Traverse {
-      override def onVal(value: nir.Val): Unit = {
-        value match {
-          case nir.Val.Global(name, _) if !known.contains(name) =>
-            missing += name
-          case _ => ()
-        }
-        super.onVal(value)
-      }
-    }
-    defns.foreach {
-      case _: nir.Defn.Declare => ()
-      case defn                => traverse.onDefn(defn)
-    }
+    references.foreach(name => if (!known.contains(name)) missing += name)
     val found = missing.toSeq.flatMap { name =>
       analysis.declarations
         .get(name.top)
@@ -244,7 +236,11 @@ object CodeGen {
     val scope = Scope.unsafe()
     val dir = VirtualDirectory.real(outputDir)(scope)
     val sourceCodeCache = new SourceCodeCache(config, jarSources, localSources)
-    val generators = SourceGroups(selected).toSeq.map {
+    // The largest first, they take the longest to compile
+    val groups = SourceGroups(selected).toSeq.sortBy {
+      case (id, defns) => (-SourceGroups.weightOf(defns), id)
+    }
+    val generators = groups.map {
       case (id, defns) =>
         Future {
           val codegen = Impl(

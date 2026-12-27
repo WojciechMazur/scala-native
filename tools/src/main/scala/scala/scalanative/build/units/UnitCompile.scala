@@ -7,7 +7,7 @@ import java.nio.file.{Files, Path, Paths}
 
 import scala.collection.mutable
 import scala.concurrent.duration.Duration
-import scala.concurrent.{Await, ExecutionContext, Future}
+import scala.concurrent.{Await, ExecutionContext, Future, Promise}
 
 import scala.scalanative.build.store.{ActionKey, BuildCache, Digest}
 import scala.scalanative.codegen.ExcludedMethods
@@ -171,6 +171,18 @@ private[scalanative] final case class CompiledUnit(
     }
 }
 
+/** What other units and programs are compiled against, known before the code of
+ *  the unit is compiled.
+ *
+ *  @param sections
+ *    see `CompiledUnit`
+ */
+private[scalanative] final case class DescribedUnit(
+    unit: BuildUnit,
+    manifest: UnitManifest,
+    sections: Option[Path]
+)
+
 /** Compiles every definition of a library unit, independently of the programs
  *  that will link it.
  *
@@ -207,10 +219,16 @@ private[scalanative] object UnitCompile {
       manifest
     }
   }
-  final val FormatVersion = 20
+  final val FormatVersion = 21
 
-  /** Compiles the library units of `partition`, dependencies first, as stored
-   *  actions. Returns them by index in the partition, library units only.
+  /** Units lowered at once, for all builds in this JVM: each has its
+   *  definitions in memory meanwhile.
+   */
+  private val lowering = new java.util.concurrent.Semaphore(4)
+
+  /** Compiles the library units of `partition` as stored actions, each once its
+   *  dependencies are described: their code may still be compiling. Returns
+   *  them by index in the partition, library units only.
    */
   def all(
       config: Config,
@@ -219,26 +237,52 @@ private[scalanative] object UnitCompile {
       cache: BuildCache
   )(implicit ec: ExecutionContext): Map[Int, CompiledUnit] = {
     val owners = ownersOf(partition, config.classPath)
-    val compiled = mutable.LinkedHashMap.empty[Int, CompiledUnit]
-    partition.zipWithIndex.foreach {
-      // Entries without Scala Native classes of their own need no library
-      case (unit, index)
-          if isLibrary(config, unit) && owned(unit, index, owners).nonEmpty =>
-        val dependencies = transitiveDependencies(partition, index)
-        // Dependencies outside libraries are never compiled apart
-        if (dependencies.forall(compiled.contains))
-          compiled(index) = compileUnit(
-            config,
-            partition,
-            index,
-            dependencies.map(i => i -> compiled(i)).toMap,
-            owners,
-            loader,
-            cache
-          )
-      case _ => ()
+    val described = mutable.HashMap.empty[Int, Future[DescribedUnit]]
+    val compiled = mutable.LinkedHashMap.empty[Int, Future[CompiledUnit]]
+    // Found once: cleans up the directory all units unpack their C sources to.
+    // The directories follow from the config of the program
+    lazy val nativeLibs = NativeLib.findNativeLibs(config)
+    BuildThreads.withWaitingThreads { unitThreads =>
+      partition.zipWithIndex.foreach {
+        // Entries without Scala Native classes of their own need no library
+        case (unit, index)
+            if isLibrary(config, unit) && owned(unit, index, owners).nonEmpty =>
+          val dependencies = transitiveDependencies(partition, index)
+          // Dependencies outside libraries are never compiled apart
+          if (dependencies.forall(compiled.contains)) {
+            val description = Promise[DescribedUnit]()
+            val linking = Future
+              .sequence(dependencies.map(i => described(i).map(i -> _)))
+              .map { dependencies =>
+                compileUnit(
+                  config,
+                  partition,
+                  index,
+                  dependencies.toMap,
+                  owners,
+                  loader,
+                  cache,
+                  () => nativeLibs,
+                  description.trySuccess(_)
+                )
+              }(unitThreads)
+            linking.failed.foreach(description.tryFailure(_))
+            described(index) = description.future
+            compiled(index) = Future
+              .sequence(dependencies.map(compiled))
+              .zip(linking)
+              .map { case (dependencies, link) => link(dependencies) }(
+                unitThreads
+              )
+          }
+        case _ => ()
+      }
+      // Reports the first failure once no unit is being compiled
+      compiled.values.foreach(Await.ready(_, Duration.Inf))
+      compiled.map {
+        case (index, unit) => index -> Await.result(unit, Duration.Inf)
+      }.toMap
     }
-    compiled.toMap
   }
 
   /** Units without code of the linked module, the one being edited. When it is
@@ -413,15 +457,20 @@ private[scalanative] object UnitCompile {
       config.withCompilerConfig(_.withCompileOptions("-O1" +: _))
     else config
 
+  /** Compiles the unit, and passes on its description as soon as it is known.
+   *  Returns how to link it with its compiled dependencies.
+   */
   private def compileUnit(
       programConfig: Config,
       partition: Seq[BuildUnit],
       index: Int,
-      dependencies: Map[Int, CompiledUnit],
+      dependencies: Map[Int, DescribedUnit],
       owners: Map[nir.Global.Top, Int],
       loader: ClassLoader,
-      cache: BuildCache
-  )(implicit ec: ExecutionContext): CompiledUnit = {
+      cache: BuildCache,
+      nativeLibs: () => Seq[NativeLib],
+      onDescribed: DescribedUnit => Unit
+  )(implicit ec: ExecutionContext): Seq[CompiledUnit] => CompiledUnit = {
     val unit = partition(index)
     val classes = owned(unit, index, owners)
     val services = servicesOf(programConfig, classes, owners, loader)
@@ -476,10 +525,12 @@ private[scalanative] object UnitCompile {
       native.toSeq.flatMap { native =>
         Seq("natives" -> native.archive, "sections" -> native.sections)
       }
+    def describedBy(manifest: UnitManifest) =
+      DescribedUnit(unit, manifest, native.map(_.sections))
     // Programs built at once compile each unit once
     cache.run(key.result(), outputs, exclusive = true) {
       val visible = dependencies.keySet
-      val manifest = compileSources(
+      compileSources(
         config,
         programConfig,
         unit,
@@ -495,18 +546,33 @@ private[scalanative] object UnitCompile {
         cache,
         dir,
         archive,
-        native
+        native,
+        nativeLibs,
+        onManifest = { manifest =>
+          IO.write(manifestPath, manifest.serialize)
+          onDescribed(describedBy(manifest))
+        }
       )
-      IO.write(manifestPath, manifest.serialize)
     }
     val manifest = parsedManifest(manifestPath, cache)
-    CompiledUnit(
-      unit,
-      archive,
-      manifest,
-      native.map(link(config, manifest, archive, _, dependencies, cache)),
-      native.map(_.sections)
-    )
+    onDescribed(describedBy(manifest))
+    (dependencies: Seq[CompiledUnit]) =>
+      CompiledUnit(
+        unit,
+        archive,
+        manifest,
+        native.map(n =>
+          link(
+            config,
+            manifest,
+            archive,
+            n,
+            dependencies.flatMap(_.library),
+            cache
+          )
+        ),
+        native.map(_.sections)
+      )
   }
 
   /** The native code of a unit linked dynamically: an archive of its objects,
@@ -529,14 +595,10 @@ private[scalanative] object UnitCompile {
       manifest: UnitManifest,
       archive: Path,
       native: Native,
-      dependencies: Map[Int, CompiledUnit],
+      dependencies: Seq[Path],
       cache: BuildCache
   ): Path = {
-    val dependencyLibraries =
-      dependencies.values
-        .flatMap(_.library)
-        .toSeq
-        .sortBy(_.getFileName.toString)
+    val dependencyLibraries = dependencies.sortBy(_.getFileName.toString)
     // Libraries of other platforms are left out, Scala externs being weak
     val links =
       manifest.links.toSeq.sorted.filter(LLVM.isLinkable(config, _))
@@ -597,9 +659,11 @@ private[scalanative] object UnitCompile {
       .mkString("\n")
   }
 
-  /** The IR of the definitions of `unit`, and what its manifest needs. */
+  /** The IR of the definitions of `unit`, being written, and what its manifest
+   *  needs.
+   */
   private case class Generated(
-      irFiles: Seq[(Path, Set[String])],
+      irFiles: Seq[Future[(Path, Set[String])]],
       kept: Set[nir.Global],
       excluded: Map[nir.Global, String],
       exports: Set[nir.Global]
@@ -614,7 +678,7 @@ private[scalanative] object UnitCompile {
       config: Config,
       unit: BuildUnit,
       index: Int,
-      dependencies: Map[Int, CompiledUnit],
+      dependencies: Map[Int, DescribedUnit],
       owners: Map[nir.Global.Top, Int],
       analysis: ReachabilityAnalysis.Result,
       cache: BuildCache,
@@ -649,8 +713,18 @@ private[scalanative] object UnitCompile {
     def isOwned(defn: nir.Defn) =
       isArrayClass(defn.name) ||
         ownerOf(owners, defn.name.top).contains(index)
+    val candidates = lowered.filter {
+      case _: nir.Defn.Declare => false
+      case defn                => isOwned(defn)
+    }
+    val references =
+      inParallel(candidates)(defn => defn.name -> referencesOf(defn)).toMap
     val (declarations, undeclared) =
-      CodeGen.declareMissing(analysis, lowered.filter(isOwned), lowered)(
+      CodeGen.declareMissing(
+        analysis,
+        references.valuesIterator.flatten,
+        lowered
+      )(
         meta,
         config.logger
       )
@@ -664,6 +738,7 @@ private[scalanative] object UnitCompile {
       failed,
       analysis.unavailable ++ undeclared,
       provided,
+      references,
       isOwned,
       owners
     )
@@ -672,10 +747,6 @@ private[scalanative] object UnitCompile {
         trapped.get(defn.name).fold(defn)(withTraps(defn, _))
     }
 
-    // Objects of earlier compilations of the unit are reused through the
-    // build cache, stale ones must not end up in the archive
-    if (Files.isDirectory(dir)) IO.deleteRecursive(dir)
-    Files.createDirectories(dir)
     // Sources of jars are referred to through the store, so that the code of
     // the unit does not depend on the build that generated it
     val irFiles = CodeGen.emitUnit(
@@ -688,7 +759,7 @@ private[scalanative] object UnitCompile {
       localSources = isLocal(unit)
     )
     Generated(
-      Await.result(Future.sequence(irFiles), Duration.Inf),
+      irFiles,
       kept,
       excluded,
       exported(lowered, kept)
@@ -700,14 +771,16 @@ private[scalanative] object UnitCompile {
       programConfig: Config,
       unit: BuildUnit,
       index: Int,
-      dependencies: Map[Int, CompiledUnit],
+      dependencies: Map[Int, DescribedUnit],
       owners: Map[nir.Global.Top, Int],
       unitLoader: ClassLoader,
       cache: BuildCache,
       dir: Path,
       archive: Path,
-      native: Option[Native]
-  )(implicit ec: ExecutionContext): UnitManifest = {
+      native: Option[Native],
+      nativeLibs: () => Seq[NativeLib],
+      onManifest: UnitManifest => Unit
+  )(implicit ec: ExecutionContext): Unit = {
     // Shared libraries hold position independent code exporting its symbols
     val unitConfig =
       if (native.isEmpty) config
@@ -715,52 +788,113 @@ private[scalanative] object UnitCompile {
         config.withCompilerConfig(
           _.withCompileOptions(_ ++ Seq("-fPIC", "-fvisibility=default"))
         )
-    // Every definition of the unit and what code generation needs
-    val entries = owned(unit, index, owners).map(_.name).flatMap { cls =>
+    // Objects of earlier compilations of the unit are reused through the
+    // build cache, stale ones must not end up in the archive
+    if (Files.isDirectory(dir)) IO.deleteRecursive(dir)
+    Files.createDirectories(dir)
+
+    // Compilers write to the directories of the build until they finish
+    var started = Seq.empty[Future[Any]]
+    try {
+      // The definitions are garbage once their IR is written
+      lowering.acquire()
+      val (manifest, natives, objects) =
+        try {
+          val analysis = reach(config, unit, index, owners, unitLoader)
+          val toolchainAnalysis = analysis.ofNativeCode
+          // Compiled while the definitions are lowered. Archives leave it to
+          // the program, which finds the objects in the build cache
+          val natives = compileNatives(
+            if (native.isEmpty) programConfig else unitConfig,
+            unit,
+            toolchainAnalysis,
+            cache,
+            nativeLibs(),
+            // As programs do, the code of shared libraries already is
+            optimize = native.isEmpty
+          )
+          started :+= natives
+          // For the shared library, or the program linked with the archive
+          started ++= analysis.links.map { link =>
+            Future(LLVM.isLinkable(config, link.name))(BuildThreads.compilers)
+          }
+          val generated =
+            generate(
+              config,
+              unit,
+              index,
+              dependencies,
+              owners,
+              analysis,
+              cache,
+              dir
+            )
+          val objects = generated.irFiles.map(_.flatMap {
+            case (ir, _) =>
+              // Objects compiled from the same IR by an earlier version of the
+              // unit are reused
+              val stored = LLVM.StoredCompile(
+                cache,
+                inputs = cache.digest(ir),
+                root = config.workDir
+              )
+              LLVM.compile(
+                unitConfig,
+                toolchainAnalysis,
+                ir,
+                configChanged = false,
+                Nil,
+                Some(stored)
+              )(BuildThreads.compilers)
+          })
+          started ++= objects
+          (describe(config, unit, analysis, generated), natives, objects)
+        } finally lowering.release()
+
+      val nativeObjects = Await.result(natives, Duration.Inf)
+      native.foreach(archiveNatives(config, unit, nativeObjects, _))
+      onManifest(manifest)
+      LLVM.archive(
+        config,
+        Await
+          .result(Future.sequence(objects), Duration.Inf)
+          .sortBy(_.getFileName.toString),
+        archive
+      )
+    } finally started.foreach(Await.ready(_, Duration.Inf))
+  }
+
+  /** Every definition of `unit` and what code generation needs. */
+  private def reach(
+      config: Config,
+      unit: BuildUnit,
+      index: Int,
+      owners: Map[nir.Global.Top, Int],
+      unitLoader: ClassLoader
+  )(implicit ec: ExecutionContext): ReachabilityAnalysis.Result = {
+    val entries = inParallel(owned(unit, index, owners).map(_.name)) { cls =>
       cls +: unitLoader.load(cls).toSeq.flatten.map(_.name)
-    } ++ ScalaNative.entries(config.withMainClass(None))
-    val analysis = config.logger.time(s"Reaching unit ${describe(unit)}") {
+    }.flatten ++ ScalaNative.entries(config.withMainClass(None))
+    config.logger.time(s"Reaching unit ${describe(unit)}") {
       Reach(config, entries, unitLoader, allowUnavailable = true) match {
         case result: ReachabilityAnalysis.Result => result
         case _ => throw new BuildException("Unit analysis failed")
       }
     }
-    val Generated(irFiles, kept, excluded, exports) =
-      generate(config, unit, index, dependencies, owners, analysis, cache, dir)
-    // Objects compiled from the same IR by an earlier version of the unit are
-    // reused
-    val compiled = irFiles.map {
-      case (ir, externs) =>
-        val stored = LLVM.StoredCompile(
-          cache,
-          inputs = cache.digest(ir),
-          root = config.workDir
-        )
-        LLVM
-          .compile(
-            unitConfig,
-            analysis,
-            ir,
-            configChanged = false,
-            Nil,
-            Some(stored)
-          )
-          .map(_ -> externs)
-    }
-    val results = Await.result(Future.sequence(compiled), Duration.Inf)
-    val objects = results.map(_._1)
-    val externs = results.flatMap(_._2).toSet
-    LLVM.archive(config, objects.sortBy(_.getFileName.toString), archive)
-    native.foreach { native =>
-      val nativeLibs = {
-        val entries = unit.entries.map(_._1.toAbsolutePath()).toSet
-        // The native code directories follow from the config of the program
-        NativeLib
-          .findNativeLibs(programConfig)
-          .filter(lib => entries.contains(lib.src.toAbsolutePath()))
-      }
-      compileNatives(unitConfig, unit, analysis, cache, nativeLibs, native)
-    }
+  }
+
+  /** The manifest of the unit, once its IR is written. */
+  private def describe(
+      config: Config,
+      unit: BuildUnit,
+      analysis: ReachabilityAnalysis.Result,
+      generated: Generated
+  )(implicit ec: ExecutionContext): UnitManifest = {
+    import generated.{excluded, exports, irFiles, kept}
+    val externs = Await
+      .result(Future.sequence(irFiles), Duration.Inf)
+      .flatMap { case (_, externs) => externs }
+      .toSet
     config.logger.debug(
       s"Unit ${describe(unit)}: ${exports.size} exported and " +
         s"${kept.size - exports.size} hidden definitions, " +
@@ -783,9 +917,7 @@ private[scalanative] object UnitCompile {
   }
 
   /** Compiles the native code of the classpath entries of `unit`, with every
-   *  definition of the unit reached, into the archive of `native`. The object
-   *  registering the static sections of the library comes from that native code
-   *  or from a dependency.
+   *  definition of the unit reached.
    */
   private def compileNatives(
       config: Config,
@@ -793,16 +925,37 @@ private[scalanative] object UnitCompile {
       analysis: ReachabilityAnalysis.Result,
       cache: BuildCache,
       nativeLibs: Seq[NativeLib],
-      native: Native
-  )(implicit ec: ExecutionContext): Unit = {
-    val natives = Await.result(
+      optimize: Boolean
+  ): Future[Seq[Path]] = {
+    implicit val ec: ExecutionContext = BuildThreads.compilers
+    val entries = unit.entries.map(_._1.toAbsolutePath()).toSet
+    val libraries =
+      nativeLibs.filter(lib => entries.contains(lib.src.toAbsolutePath()))
+    // Does not wait for the compilers of other units
+    if (libraries.isEmpty) Future.successful(Nil)
+    else
       Future
-        .traverse(nativeLibs)(
-          NativeLib.compileNativeLibrary(config, analysis, _, Some(cache))
-        )
-        .map(_.flatten),
-      Duration.Inf
-    )
+        .traverse(libraries) { lib =>
+          NativeLib.compileNativeLibrary(
+            if (optimize) optimized(config, Seq(lib.src)) else config,
+            analysis,
+            lib,
+            Some(cache)
+          )
+        }
+        .map(_.flatten)
+  }
+
+  /** Archives the objects `natives` of the native code of `unit`. The object
+   *  registering the static sections of the library comes from that native code
+   *  or from a dependency.
+   */
+  private def archiveNatives(
+      config: Config,
+      unit: BuildUnit,
+      natives: Seq[Path],
+      native: Native
+  ): Unit = {
     val (own, others) =
       natives.partition(_.getFileName.toString.startsWith(SectionsSource))
     own.headOption.orElse(native.dependencySections) match {
@@ -823,35 +976,25 @@ private[scalanative] object UnitCompile {
    */
   private def withoutUnanalyzed(
       analysis: ReachabilityAnalysis.Result
+  )(implicit
+      ec: ExecutionContext
   ): (ReachabilityAnalysis.Result, Map[nir.Global, String]) = {
     def isAnalyzed(name: nir.Global) = analysis.infos.get(name).exists {
       case _: linker.Unavailable => false
       case _                     => true
     }
-    val references = analysis.defns.collect {
-      case defn: nir.Defn.Define => defn.name -> nirReferences(defn)
-    }.toMap
-    val declared = mutable.LinkedHashMap.empty[nir.Global, String]
-    var changed = true
-    while (changed) {
-      changed = false
-      references.foreach {
-        case (name, refs) =>
-          if (!declared.contains(name))
-            refs
-              .find(r => declared.contains(r) || !isAnalyzed(r))
-              .foreach { ref =>
-                declared(name) = s"refers to ${ref.mangle}"
-                changed = true
-              }
-      }
-    }
+    val references = inParallel(analysis.defns) {
+      case defn: nir.Defn.Define => Some(defn.name -> nirReferences(defn))
+      case _                     => None
+    }.flatten.toMap[nir.Global, Set[nir.Global]]
+    val declared =
+      spread(references, Map.empty, isUsed = (_, _) => true, isAnalyzed)
     val defns = analysis.defns.map {
       case defn: nir.Defn.Define if declared.contains(defn.name) =>
         nir.Defn.Declare(defn.attrs, defn.name, defn.ty)(defn.pos)
       case defn => defn
     }
-    (analysis.withDefns(defns), declared.toMap)
+    (analysis.withDefns(defns), declared)
   }
 
   // Symbols that lowering looks up in the analysis
@@ -910,9 +1053,10 @@ private[scalanative] object UnitCompile {
       failed: Map[nir.Global, String],
       unknown: Set[nir.Global],
       provided: Set[nir.Global],
+      references: Map[nir.Global, Set[nir.Global]],
       isOwned: nir.Defn => Boolean,
       owners: Map[nir.Global.Top, Int]
-  ): Partition = {
+  )(implicit ec: ExecutionContext): Partition = {
     val byName = env.map(defn => defn.name -> defn).toMap
     def isMetadata(name: nir.Global) =
       byName.get(name).exists(ExcludedMethods.isMetadata)
@@ -922,45 +1066,21 @@ private[scalanative] object UnitCompile {
         defn.attrs.isExtern || defn.name.sig.isExtern
       case _ => false
     }
-    val candidates = env.filter {
-      case _: nir.Defn.Declare => false
-      case defn                => isOwned(defn)
-    }
-    val references = candidates.map(d => d.name -> referencesOf(d)).toMap
-    val excluded = mutable.LinkedHashMap.empty[nir.Global, String]
-    failed.foreach {
-      case (name, reason) =>
-        if (byName.get(name).exists(isOwned)) excluded(name) = reason
-    }
-    def isAvailable(ref: nir.Global): Boolean =
-      if (excluded.contains(ref) || unknown.contains(ref) ||
-          unknown.contains(ref.top)) false
-      else if (references.contains(ref) || provided.contains(ref)) true
-      else if (isExtern(ref)) true
-      // Symbols of no class are generated once per program
-      else ownerOf(owners, ref.top).isEmpty
-    var changed = true
-    while (changed) {
-      changed = false
-      references.foreach {
-        case (name, refs) if !excluded.contains(name) =>
-          refs
-            .find { ref =>
-              !isAvailable(ref) && !(isMetadata(name) && isMethod(ref))
-            }
-            .foreach { ref =>
-              val reason =
-                excluded
-                  .get(ref)
-                  .fold(s"refers to ${ref.mangle}")(_ =>
-                    s"refers to excluded ${ref.mangle}"
-                  )
-              excluded(name) = reason
-              changed = true
-            }
-        case _ => ()
+    // Whether something defines it, unless the unit excludes it
+    def isKnown(ref: nir.Global): Boolean =
+      !unknown.contains(ref) && !unknown.contains(ref.top) && {
+        references.contains(ref) || provided.contains(ref) || isExtern(ref) ||
+        // Symbols of no class are generated once per program
+        ownerOf(owners, ref.top).isEmpty
       }
-    }
+    val excluded = spread(
+      references,
+      failed.filter { case (name, _) => byName.get(name).exists(isOwned) },
+      // Slots of excluded methods call the trap
+      isUsed = (name, ref) => !(isMethod(ref) && isMetadata(name)),
+      isKnown
+    )
+    def isAvailable(ref: nir.Global) = !excluded.contains(ref) && isKnown(ref)
     val kept = withoutUnusedArrays(
       references.keySet.toSet[nir.Global] -- excluded.keySet,
       references
@@ -970,7 +1090,55 @@ private[scalanative] object UnitCompile {
       .map(name => name -> references(name).filter(r => !isAvailable(r)))
       .filter(_._2.nonEmpty)
       .toMap
-    Partition(kept, excluded.toMap, trapped)
+    Partition(kept, excluded, trapped)
+  }
+
+  /** The definitions `failed` with a reason, and the ones referring to a symbol
+   *  that is not `isKnown` or to another one of the result, directly or not.
+   *  References that are not `isUsed` do not count.
+   */
+  private def spread(
+      references: Map[nir.Global, Set[nir.Global]],
+      failed: Map[nir.Global, String],
+      isUsed: (nir.Global, nir.Global) => Boolean,
+      isKnown: nir.Global => Boolean
+  )(implicit ec: ExecutionContext): Map[nir.Global, String] = {
+    val all = references.toSeq
+    // The first of the references that are the reason, for reproducible units
+    def referringTo(reason: String, known: Map[nir.Global, String])(
+        isReason: nir.Global => Boolean
+    ) = inParallel(all) {
+      case (name, refs) =>
+        if (known.contains(name)) None
+        else
+          refs.iterator
+            .filter(ref => isReason(ref) && isUsed(name, ref))
+            .map(_.mangle)
+            .reduceOption((a, b) => if (a < b) a else b)
+            .map(ref => name -> s"$reason $ref")
+    }.flatten.toMap
+
+    var last = failed ++ referringTo("refers to", failed)(!isKnown(_))
+    var result = last
+    while (last.nonEmpty) {
+      val previous = last
+      last = referringTo("refers to excluded", result)(previous.contains)
+      result ++= last
+    }
+    result
+  }
+
+  private def inParallel[T, R](elems: Seq[T])(f: T => R)(implicit
+      ec: ExecutionContext
+  ): Seq[R] = {
+    val size = elems.size / (4 * util.procs) + 1
+    val parts = elems.grouped(size).toSeq
+    Await
+      .result(
+        Future.sequence(parts.map(part => Future(part.map(f)))),
+        Duration.Inf
+      )
+      .flatten
   }
 
   // The analysis also reaches the arrays in signatures of dependencies

@@ -27,7 +27,7 @@ private[codegen] object SourceGroups {
 
   /** Groups `defns`, by names unique for the group and number of groups. */
   def apply(defns: Seq[nir.Defn]): Map[String, Seq[nir.Defn]] = {
-    val count = groupsOf(defns.iterator.map(weightOf).sum)
+    val count = groupsOf(weightOf(defns))
     defns.groupBy { defn =>
       val source = sourceOf(defn).getBytes(StandardCharsets.UTF_8)
       s"group-${MurmurHash3.bytesHash(source) & (count - 1)}-of-$count"
@@ -39,6 +39,9 @@ private[codegen] object SourceGroups {
     while (count < MaxGroups && count.toLong * GroupWeight < weight) count *= 2
     count
   }
+
+  def weightOf(defns: Seq[nir.Defn]): Long =
+    defns.iterator.map(weightOf(_)).sum
 
   private def weightOf(defn: nir.Defn): Long = defn match {
     case defn: nir.Defn.Define => defn.insts.size + 4L

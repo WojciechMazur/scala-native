@@ -5,6 +5,7 @@ package units
 import java.io.{BufferedReader, ByteArrayInputStream, InputStreamReader}
 import java.nio.ByteBuffer
 import java.nio.file.{Files, Path}
+import java.util.Arrays
 
 import scala.collection.mutable
 
@@ -31,8 +32,7 @@ private[scalanative] object DeriveLibrary {
           .map(entry.relativize(_))
       else directory.files
     val files = listed.sortBy(_.toString)
-    val classes = files.filter(_.toString.endsWith(".nir")).map { path =>
-      val bytes = toArray(directory.read(path))
+    def classFile(path: Path, bytes: Array[Byte]): Library.ClassFile = {
       val source = nir.NIRSource(entry, path)
       val name = nir.Global.Top(io.packageNameFromPath(path))
       Prelude.tryReadFrom(ByteBuffer.wrap(bytes), source.debugName) match {
@@ -65,6 +65,19 @@ private[scalanative] object DeriveLibrary {
           Library.ClassFile(index, bytes)
       }
     }
+    // Jars are read by one thread at a time anyway
+    val nirFiles = files
+      .filter(_.toString.endsWith(".nir"))
+      .map(path => path -> toArray(directory.read(path)))
+      .toArray
+    val classes = new Array[Library.ClassFile](nirFiles.length)
+    Arrays.parallelSetAll[Library.ClassFile](
+      classes,
+      (i: Int) => {
+        val (path, bytes) = nirFiles(i)
+        classFile(path, bytes)
+      }
+    )
     val services = files.collect {
       case path if isServiceDeclaration(path) =>
         nir.Global.Top(path.getFileName().toString) ->
@@ -76,8 +89,8 @@ private[scalanative] object DeriveLibrary {
         .sorted
         .mkString
     )
-    Library.write(target, digest, abiDigest, classes, services)
-    LibraryIndex(digest, abiDigest, classes.map(_.index), services)
+    Library.write(target, digest, abiDigest, classes.toSeq, services)
+    LibraryIndex(digest, abiDigest, classes.toSeq.map(_.index), services)
   }
 
   /** Whether `path`, a file of the directory `entry`, is read into its library:

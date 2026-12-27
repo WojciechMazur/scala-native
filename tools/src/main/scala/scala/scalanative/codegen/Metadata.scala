@@ -310,7 +310,9 @@ private[scalanative] class Metadata(
     info.linearized
       .collect { case trt: Trait if trt != info && isIncluded(trt) => trt }
       .distinct
-      .sortBy(_.name.mangle)
+      .map(trt => trt.name.mangle -> trt)
+      .sortBy(_._1)
+      .map(_._2)
 
   private def isArrayMarker(trt: Trait): Boolean =
     nir.Type.isArrayMarker(trt.name)

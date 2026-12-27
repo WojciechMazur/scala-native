@@ -181,6 +181,22 @@ class UnitReuseTest {
     }
   }
 
+  // Units are compiled at the same time, dependants wait for their dependencies
+  @Test def failuresOfDependenciesAreReported(): Unit = withBuilds { builds =>
+    def project(code: String) = initial.copy(
+      native = Map(("dep", "dep.c") -> code),
+      config = _.withOptimize(false)
+    )
+    val broken = builds.build(project("#error broken"))
+    assertEquals(Set("dep"), broken.compiled)
+    broken.result match {
+      case Left(ex: BuildException) =>
+        assertTrue(ex.getMessage, ex.getMessage.contains("dep.c"))
+      case other => fail(s"Expected a failure, got $other")
+    }
+    builds.assertCompiled(project("int dep;"), "dep", "lib")
+  }
+
   // The first entry of the classpath defining a class wins
   @Test def modulesOfTheBuildAreReused(): Unit = withBuilds { builds =>
     import builds._

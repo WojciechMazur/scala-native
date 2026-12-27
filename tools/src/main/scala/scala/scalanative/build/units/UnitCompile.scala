@@ -221,10 +221,13 @@ private[scalanative] object UnitCompile {
   }
   final val FormatVersion = 21
 
-  /** Units lowered at once, for all builds in this JVM: each has its
-   *  definitions in memory meanwhile.
+  /** Units lowered at once, for all builds in this JVM: up to 4, as their
+   *  definitions have to fit in the heap.
    */
-  private val lowering = new java.util.concurrent.Semaphore(4)
+  private val lowering = {
+    val fitting = Runtime.getRuntime().maxMemory() / (768L * 1024 * 1024)
+    new java.util.concurrent.Semaphore(fitting.max(1L).min(4L).toInt)
+  }
 
   /** Compiles the library units of `partition` as stored actions, each once its
    *  dependencies are described: their code may still be compiling. Returns

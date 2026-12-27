@@ -20,6 +20,15 @@ import ScalaNative._
 /** Utility methods for building code using Scala Native. */
 object Build {
 
+  /** What a build of `config` depends on, computed without building: see
+   *  [[BuildPlan#outputKey]]. Hashes the classpath, reusing the digests of
+   *  files unchanged since an earlier plan or build in the same `workDir`.
+   */
+  def plan(config: Config): BuildPlan = {
+    checkWorkdirExists(config)
+    BuildPlan(config)
+  }
+
   /** Run the complete Scala Native pipeline, LLVM optimizer and system linker,
    *  producing a native binary in the end, same as `build` method.
    *
@@ -37,8 +46,13 @@ object Build {
   )(implicit scope: Scope, ec: ExecutionContext): Future[Path] = {
     val checksumPath = config.workDir.resolve("build-checksum")
 
+    // Executables whose libraries are missing link again
+    def librariesPresent =
+      !config.compilerConfig.useDynamicLibraries || plan(config).restorable
+
     if (Files.exists(config.artifactPath) &&
-        IO.readFully(checksumPath).contains(checkSum(config).toString)) {
+        IO.readFully(checksumPath).contains(checkSum(config).toString) &&
+        librariesPresent) {
       config.logger.info(
         "Build skipped: No changes detected in build configuration and class path contents since last build."
       )
@@ -136,39 +150,91 @@ object Build {
       // validate Config
       var config = Validator.validate(initialConfig)
       config.logger.debug(config.toString())
-      def linkNIRForEntries = ScalaNative.link(config, entries(config))
-
-      linkNIRForEntries
-        .flatMap { linkerResult =>
-          val (updatedConfig, needsToReload) =
-            postReachabilityAnalysisConfigUpdate(config, linkerResult)
-          config = updatedConfig
-          if (needsToReload) linkNIRForEntries
-          else Future.successful(linkerResult)
+      // Programs share the libraries compiled apart: these support threads
+      // unless multithreading is disabled, whether a program uses them or not
+      if (usesUnits(config) && config.compilerConfig.multithreading.isEmpty)
+        config = config.withCompilerConfig(_.withMultithreading(true))
+      Future(compileUnits(config))
+        .flatMap(buildProgram(initialConfig, config, _))
+        .map {
+          case (finalConfig, artifact) =>
+            dumpUserConfigHash(finalConfig)
+            artifact
         }
-        .flatMap(optimize(config, _))
-        .flatMap { linkerResult =>
-          ScalaNative
-            .codegen(config, linkerResult)
-            .flatMap { irGenerators =>
-              compile(config, linkerResult, irGenerators)
-            }
-            .map(objects => link(config, linkerResult, objects))
-            .map(artifact => postProcess(config, artifact))
-        }
-        .andThen { case Success(_) => dumpUserConfigHash(config) }
     }
+  }
+
+  /** Builds the program using the libraries `compiledUnits`. Returns the config
+   *  updated after linking.
+   */
+  private def buildProgram(
+      initialConfig: Config,
+      validatedConfig: Config,
+      compiledUnits: Seq[units.CompiledUnit]
+  )(implicit scope: Scope, ec: ExecutionContext): Future[(Config, Path)] = {
+    var config = validatedConfig
+    val libraries = compiledLibraries(compiledUnits)
+    def linkNIRForEntries = ScalaNative.link(config, entries(config), libraries)
+
+    linkNIRForEntries
+      .flatMap { linkerResult =>
+        val (updatedConfig, needsToReload) =
+          postReachabilityAnalysisConfigUpdate(config, linkerResult)
+        config = updatedConfig
+        if (needsToReload) linkNIRForEntries
+        else Future.successful(linkerResult)
+      }
+      .flatMap(optimize(config, _, libraries))
+      .flatMap { programResult =>
+        val linkerResult = withNativeCode(config, programResult, compiledUnits)
+        ScalaNative
+          .codegen(
+            config,
+            programResult,
+            provided = compiledUnits.flatMap(_.manifest.defined).toSet,
+            excluded = excludedDefinitions(compiledUnits)
+          )
+          .flatMap { irGenerators =>
+            compile(config, linkerResult, irGenerators, compiledUnits)
+          }
+          .map { objects =>
+            val linked = compiledUnits.filter(_.manifest.exports.nonEmpty)
+            val libraries = linked.flatMap(_.library)
+            if (libraries.nonEmpty) {
+              val artifact =
+                link(config, linkerResult, objects, libraries = libraries)
+              // For build tools keeping the artifact, see BuildPlan. They
+              // may leave sources, only found in debug information, out
+              Seq(initialConfig, initialConfig.withSourcesClassPath(Nil))
+                .map(config => plan(config))
+                .map(plan => plan.outputKey -> plan)
+                .toMap
+                .values
+                .foreach(_.recordLibraries(libraries))
+              artifact
+            } else {
+              // Dependent units first, for linkers resolving in one pass
+              val archives = linked.reverse.map(_.archive)
+              val weakSymbols =
+                compiledUnits.flatMap(_.manifest.externs).distinct
+              link(config, linkerResult, objects, archives, weakSymbols)
+            }
+          }
+          .map(artifact => postProcess(config, artifact))
+      }
+      .map(config -> _)
   }
 
   /** Compiles `generatedIR`, which is a sequence of LLVM IR files. */
   private def compile(
       config: Config,
       analysis: ReachabilityAnalysis.Result,
-      irGenerators: Seq[Future[Path]]
+      irGenerators: Seq[Future[Path]],
+      compiledUnits: Seq[units.CompiledUnit] = Nil
   )(implicit ec: ExecutionContext): Future[Seq[Path]] =
     config.logger.timeAsync("Compiling to native code") {
       Future.unit
-        .flatMap(_ => compileAll(config, analysis, irGenerators))
+        .flatMap(_ => compileAll(config, analysis, irGenerators, compiledUnits))
         // Fails once code generation has settled and saved its state
         .recoverWith {
           case failure =>
@@ -181,38 +247,157 @@ object Build {
   private def compileAll(
       config: Config,
       analysis: ReachabilityAnalysis.Result,
-      irGenerators: Seq[Future[Path]]
+      irGenerators: Seq[Future[Path]],
+      compiledUnits: Seq[units.CompiledUnit]
   )(implicit ec: ExecutionContext): Future[Seq[Path]] = {
+    val cache = store.BuildCache.open(config)
     // compile generated LLVM IR
     val configChanged = userConfigHasChanged(config)
     val compileGeneratedIR = Future
       .sequence {
         irGenerators.map(irGenerator =>
-          irGenerator.flatMap(generatedIR =>
-            LLVM.compile(config, analysis, generatedIR, configChanged, Nil)
-          )
+          irGenerator.flatMap { generatedIR =>
+            val stored = cache.map { cache =>
+              LLVM.StoredCompile(
+                cache,
+                inputs = cache.digest(generatedIR),
+                root = config.workDir
+              )
+            }
+            LLVM.compile(
+              config,
+              analysis,
+              generatedIR,
+              configChanged,
+              Nil,
+              stored
+            )
+          }
         )
       }
 
     /* Finds all the libraries on the classpath that contain native
-     * code and then compiles them.
+     * code and then compiles them. Shared libraries of units hold their
+     * native code, the executable registers its own sections.
      */
-    val compileNativeLibs = findAndCompileNativeLibraries(config, analysis)
+    val compileNativeLibs =
+      findAndCompileNativeLibraries(
+        config,
+        analysis,
+        cache,
+        entry => compiledUnits.exists(_.holdsNativeCode(entry)),
+        (config, entry) =>
+          if (compiledUnits.isEmpty) config
+          else units.UnitCompile.optimized(config, Seq(entry))
+      ).map(_ ++ compiledUnits.flatMap(_.sections).headOption)
 
-    Future.reduceLeft(
-      immutable.Seq(compileGeneratedIR, compileNativeLibs)
-    )(_ ++ _)
+    Future
+      .reduceLeft(
+        immutable.Seq(compileGeneratedIR, compileNativeLibs)
+      )(_ ++ _)
+      .andThen { case _ => cache.foreach(_.close()) }
   }
 
   /** Links the given object files using the system's linker. */
   private def link(
       config: Config,
       analysis: ReachabilityAnalysis.Result,
-      compiled: Seq[Path]
+      compiled: Seq[Path],
+      archives: Seq[Path] = Nil,
+      weakSymbols: Seq[String] = Nil,
+      libraries: Seq[Path] = Nil
   ): Path = config.logger.time(
     s"Linking native code (${config.gc.name} gc, ${config.LTO.name} lto)"
   ) {
-    LLVM.link(config, analysis, compiled)
+    LLVM.link(config, analysis, compiled, archives, weakSymbols, libraries)
+  }
+
+  /** Granular builds compile library units apart, see `units.UnitCompile`.
+   *  Their definitions are then only declared by the program. Returns the
+   *  compiled units, dependencies first.
+   */
+  private def compileUnits(
+      config: Config
+  )(implicit ec: ExecutionContext): Seq[units.CompiledUnit] =
+    if (!usesUnits(config)) Nil
+    else
+      config.logger.time("Compiling library units") {
+        val cache = store.BuildCache
+          .open(config)
+          .getOrElse(store.BuildCache.local(config.workDir, config.logger))
+        try
+          Scope { implicit scope =>
+            val libraries = units.Libraries.open(config, cache)
+            val loader = new linker.ClassLoader.FromDisk(libraries.map {
+              case (_, library) => linker.ClassPath(library)
+            })
+            val partition = units.UnitPartitioner(libraries.map {
+              case (entry, library) => entry -> library.index
+            })
+            units.UnitCompile
+              .all(config, partition, loader, cache)
+              .toSeq
+              .sortBy(_._1)
+              .map(_._2)
+          }
+        finally cache.close()
+      }
+
+  private def compiledLibraries(
+      compiled: Seq[units.CompiledUnit]
+  ): linker.CompiledLibraries =
+    if (compiled.isEmpty) linker.CompiledLibraries.None
+    else {
+      val manifests = compiled.map(_.manifest)
+      new linker.CompiledLibraries(
+        classes = manifests.flatMap(_.classes).toSet,
+        dynsigs = manifests.flatMap(_.dynsigs).toSet,
+        enums = manifests.flatMap(_.enums).toSet,
+        methodsOf = dynsig =>
+          manifests.flatMap(_.methodsByDynsig.getOrElse(dynsig, Nil))
+      )
+    }
+
+  /** Archives leave the native code of their libraries to the program, compiled
+   *  for whatever the libraries use.
+   */
+  private def withNativeCode(
+      config: Config,
+      analysis: ReachabilityAnalysis.Result,
+      compiled: Seq[units.CompiledUnit]
+  ): ReachabilityAnalysis.Result = {
+    val manifests = compiled.filter(_.library.isEmpty).map(_.manifest)
+    if (manifests.isEmpty) analysis
+    else
+      analysis.withNativeCode(
+        // Libraries of other platforms are left out, Scala externs being weak
+        links = manifests
+          .flatMap(_.links)
+          .distinct
+          .sorted
+          .filter(LLVM.isLinkable(config, _)),
+        linkCppRuntime = manifests.exists(_.linkCppRuntime),
+        defines = manifests.flatMap(_.defines).distinct
+      )
+  }
+
+  /** Definitions left out of `compiled` units, with the library and reason. */
+  private def excludedDefinitions(
+      compiled: Seq[units.CompiledUnit]
+  ): Map[nir.Global, String] =
+    compiled.flatMap { unit =>
+      lazy val library = units.UnitCompile.describe(unit.unit)
+      unit.manifest.excluded.map {
+        case (name, reason) => name -> s"$library: $reason"
+      }
+    }.toMap
+
+  private[build] def usesUnits(config: Config): Boolean = {
+    val nativeConfig = config.compilerConfig
+    nativeConfig.useGranularBuild && Discover.granularUnits() &&
+      (config.targetsLinux || config.targetsMac) &&
+      nativeConfig.buildTarget == BuildTarget.Application &&
+      nativeConfig.lto == LTO.None
   }
 
   /** Based on reachability analysis check if config can be tuned for better
@@ -263,9 +448,24 @@ object Build {
     config.logger.time("Postprocessing") {
       if (config.targetsApple && config.compilerConfig.sourceLevelDebuggingConfig.generateFunctionSourcePositions) {
         LLVM.dsymutil(config, artifact)
+        // Code compiled through the store names sources by virtual paths
+        if (usesUnits(config))
+          store.BuildCache
+            .open(config)
+            .flatMap(_.sourcesRoot)
+            .foreach(LLVM.writeSourceRemapping(artifact, _))
       }
       artifact
     }
+
+  /** Settings built into the program that come from the environment of the
+   *  build or from internal switches, not from the config.
+   */
+  private[build] def ambientSettings(config: Config): Product = (
+    GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
+    Discover.compactUnwindOptOut,
+    scalanative.codegen.ClassReference.switches
+  )
 
   /** Returns a checksum of a compilation pipeline with the given `config`. */
   private def checkSum(config: Config): Int = {
@@ -281,9 +481,7 @@ object Build {
     (
       nir.Versions.current,
       config,
-      GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
-      Discover.compactUnwindOptOut,
-      scalanative.codegen.ClassReference.switches,
+      ambientSettings(config),
       config.classPath.map(getLastModifiedChild(_)),
       getLastModified(config.artifactPath)
     ).hashCode()
@@ -295,17 +493,26 @@ object Build {
    *    the compiler configuration
    *  @param analysis
    *    the result from the linker
+   *  @param cache
+   *    the build cache to compile through, if any
+   *  @param configOf
+   *    the configuration to compile the native code of a library with
    *  @return
    *    the paths to the compiled objects
    */
   private[scala] def findAndCompileNativeLibraries(
       config: Config,
-      analysis: ReachabilityAnalysis.Result
+      analysis: ReachabilityAnalysis.Result,
+      cache: Option[store.BuildCache] = None,
+      compiledApart: Path => Boolean = _ => false,
+      configOf: (Config, Path) => Config = (config, _) => config
   )(implicit ec: ExecutionContext): Future[Seq[Path]] = {
     import NativeLib.{findNativeLibs, compileNativeLibrary}
     Future
-      .traverse(findNativeLibs(config))(
-        compileNativeLibrary(config, analysis, _)
+      .traverse(
+        findNativeLibs(config).filterNot(lib => compiledApart(lib.src))
+      )(lib =>
+        compileNativeLibrary(configOf(config, lib.src), analysis, lib, cache)
       )
       .map(_.flatten)
   }
@@ -350,9 +557,7 @@ object Build {
   private def userConfigHash(config: Config): String = (
     nir.Versions.current,
     config.compilerConfig,
-    GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
-    Discover.compactUnwindOptOut,
-    scalanative.codegen.ClassReference.switches
+    ambientSettings(config)
   ).##.toString()
 
   private[scalanative] def userConfigHasChanged(config: Config): Boolean =

@@ -1,0 +1,19 @@
+# The runtime, core and middle are compiled apart from the program
+> app/run 2
+> checkLibraries 3
+
+# The program itself is no unit
+$ copy-file changes/Main.scala app/src/main/scala/Main.scala
+> app/run 3
+> checkLibraries 3
+
+# A changed body compiles its module, middle is only linked with the new one
+$ copy-file changes/CoreBody.scala core/src/main/scala/Core.scala
+> app/run 5
+> checkLibraries 5
+
+# With a changed signature middle is compiled again, to inherit the new method
+$ copy-file changes/CoreSignature.scala core/src/main/scala/Core.scala
+$ copy-file changes/MainAdded.scala app/src/main/scala/Main.scala
+> app/run 3
+> checkLibraries 7

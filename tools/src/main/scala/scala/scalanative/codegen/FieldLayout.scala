@@ -18,7 +18,7 @@ private[codegen] class FieldLayout(cls: Class)(implicit meta: Metadata) {
       val base = cls.parent.fold {
         Seq.empty[Field]
       } { parent => meta.layout(parent).entries }
-      base ++ cls.members.collect { case f: Field => f }
+      base ++ ownFields
     }
     val usesCustomAlignment = entries.exists(_.attrs.align.isDefined)
     val isArray = nir.Type.isArray(cls.name)
@@ -33,6 +33,23 @@ private[codegen] class FieldLayout(cls: Class)(implicit meta: Metadata) {
       (entries, layout)
     }
   }
+
+  /* Fields of the class itself in declaration order: the reached ones, or in
+   * granular builds all of them, so that the layout does not depend on the rest
+   * of the program.
+   */
+  private def ownFields: Seq[Field] =
+    if (!meta.granular) cls.members.collect { case f: Field => f }.toSeq
+    else
+      meta.analysis.declaredFields(cls).map { defn =>
+        meta.analysis.infos.get(defn.name) match {
+          case Some(field: Field) => field
+          case _                  =>
+            val nir.Defn.Var(attrs, name: nir.Global.Member, ty, rhs) =
+              defn: @unchecked
+            new Field(attrs, cls, name, isConst = false, ty, rhs)(defn.pos)
+        }
+      }
 
   val struct = nir.Type.StructValue(layout.tys.map(_.ty))
   val size = layout.size

@@ -134,6 +134,8 @@ object ScalaNativePluginInternal {
         .withMode(Discover.mode())
         .withOptimize(Discover.optimize())
         .withEmitTextualIR(Discover.emitTextualIR())
+        .withGranularBuild(Discover.granularBuild())
+        .withDynamicLibraries(Discover.dynamicLibraries())
     },
     ThisBuild / nativeConfig := (Global / nativeConfig).value,
     nativeWarnOldJVM := {
@@ -149,29 +151,29 @@ object ScalaNativePluginInternal {
     }
   )
 
-  private def nativeLinkImpl(
+  private def linkConfig(
       nativeConfig: NativeConfig,
-      sbtLogger: sbt.Logger,
       baseDir: Path,
       moduleName: String,
       mainClass: Option[String],
       testConfig: Boolean,
       classpath: Seq[Path],
+      moduleClassPath: Seq[Path],
       sourcesClassPath: Seq[Path],
       nativeLogger: build.Logger
-  ) = {
+  ): build.Config =
+    build.Config.empty
+      .withLogger(nativeLogger)
+      .withClassPath(classpath)
+      .withModuleClassPath(moduleClassPath)
+      .withSourcesClassPath(sourcesClassPath)
+      .withBaseDir(baseDir)
+      .withModuleName(moduleName)
+      .withMainClass(mainClass)
+      .withTestConfig(testConfig)
+      .withCompilerConfig(nativeConfig)
 
-    val config =
-      build.Config.empty
-        .withLogger(nativeLogger)
-        .withClassPath(classpath)
-        .withSourcesClassPath(sourcesClassPath)
-        .withBaseDir(baseDir)
-        .withModuleName(moduleName)
-        .withMainClass(mainClass)
-        .withTestConfig(testConfig)
-        .withCompilerConfig(nativeConfig)
-
+  private def nativeLinkImpl(config: build.Config) =
     interceptBuildException {
       SharedScope { implicit sharedScope: Scope =>
         Build
@@ -179,68 +181,103 @@ object ScalaNativePluginInternal {
           .toFile()
       }
     }
+
+  /** Inputs of a link that sbt cannot see, such as the identity of the
+   *  compilers, as `Build.plan` digests them. Read by the link task so that
+   *  build tools caching tasks by their inputs link again when they change.
+   */
+  private lazy val nativeLinkOutputKey = taskKey[String](
+    "Digest of the inputs of the native link, see scala.scalanative.build.BuildPlan"
+  )
+
+  private def nativeLinkOutputKeyTask(
+      testConfig: Boolean,
+      moduleSuffix: String,
+      linkKey: TaskKey[FileRef]
+  ): Def.Initialize[Task[String]] = Def.task {
+    // Runs every time: the compilers can change without sbt noticing
+    Def.uncached {
+      implicit val conv: FileConverter = Keys.fileConverter.value
+      val config = linkConfig(
+        nativeConfig = (linkKey / nativeConfig).value,
+        classpath = PluginCompat.toNioPaths(fullClasspath.value),
+        moduleClassPath = PluginCompat.toNioPaths(exportedProducts.value),
+        // Sources follow from the dependencies on the classpath
+        sourcesClassPath = Nil,
+        nativeLogger = streams.value.log.toLogger,
+        mainClass = selectMainClass.value,
+        baseDir = crossTarget.value.toPath(),
+        testConfig = testConfig,
+        moduleName = moduleName.value + moduleSuffix
+      )
+      if (PluginCompat.cachesTasks) interceptBuildException {
+        val plan = Build.plan(config)
+        // Executables whose libraries are missing link again
+        if (plan.restorable) plan.outputKey
+        else java.util.UUID.randomUUID().toString
+      }
+      else ""
+    }
   }
 
   // see: https://github.com/scalameta/metals/blob/0176a491cd209a09852ab33f99fd7de639e8e2dd/metals/src/main/scala/scala/meta/internal/builds/BloopInstall.scala#L81
   private final val isGeneratingForIDE =
     sys.env.getOrElse("METALS_ENABLED", "false").toBoolean
 
-  /** Garbage collector settings read from the environment of the build. They
-   *  are an input of linking that is not a part of `nativeConfig`, so the link
-   *  tasks depend on it to not be served a stale result from the task cache of
-   *  sbt 2.
+  /** The link of `linkKey`, run by the link task when its inputs changed, see
+   *  `PluginCompat.nativeLinkSettings`: only it may be cached.
    */
-  private val gcBuildEnvironment: Def.Initialize[Task[Seq[String]]] =
-    Def.task {
-      Def.uncached {
-        for {
-          name <- GarbageCollectorConfig.Settings.all.flatMap(_.envVar)
-          // Looked up as the build tools do, ignoring the case on Windows
-          value <- Option(System.getenv(name))
-        } yield s"$name=$value"
-      }
-    }
-
-  private def nativeLinkCachedTask(
+  private def nativeLinkRunTask(
       testConfig: Boolean,
       moduleSuffix: String,
       linkKey: TaskKey[FileRef]
-  ): Def.Initialize[Task[FileRef]] =
-    Def
-      .task {
-        implicit val conv: FileConverter = Keys.fileConverter.value
-        val sbtLogger = streams.value.log
-        val nativeLogger = sbtLogger.toLogger
-        val classpath = PluginCompat.toNioPaths(fullClasspath.value)
-        val userConfig = (linkKey / nativeConfig).value
-        val _ = gcBuildEnvironment.value
+  ): Def.Initialize[Task[() => java.nio.file.Path]] =
+    Def.task {
+      implicit val conv: FileConverter = Keys.fileConverter.value
+      val sbtLogger = streams.value.log
+      val nativeLogger = sbtLogger.toLogger
+      val classpath = PluginCompat.toNioPaths(fullClasspath.value)
+      val moduleClassPath = PluginCompat.toNioPaths(exportedProducts.value)
+      val userConfig = (linkKey / nativeConfig).value
+      val resolution = dependencyResolution.value
+      val externalClasspath = externalDependencyClasspath.value
+      val mainClass = selectMainClass.value
+      val baseDir = crossTarget.value.toPath()
+      val module = moduleName.value + moduleSuffix
+      () => {
         val sourcesClassPath = resolveSourcesClassPath(
           userConfig,
-          dependencyResolution.value,
-          externalDependencyClasspath.value,
+          resolution,
+          externalClasspath,
           sbtLogger
         )
-
-        val artifactFile = nativeLinkImpl(
-          nativeConfig = userConfig,
-          classpath = classpath,
-          sourcesClassPath = sourcesClassPath,
-          sbtLogger = sbtLogger,
-          nativeLogger = nativeLogger,
-          mainClass = selectMainClass.value,
-          baseDir = crossTarget.value.toPath(),
-          testConfig = testConfig,
-          moduleName = moduleName.value + moduleSuffix
-        )
-        toFileRef(artifactFile)
+        nativeLinkImpl(
+          linkConfig(
+            nativeConfig = userConfig,
+            classpath = classpath,
+            moduleClassPath = moduleClassPath,
+            sourcesClassPath = sourcesClassPath,
+            nativeLogger = nativeLogger,
+            mainClass = mainClass,
+            baseDir = baseDir,
+            testConfig = testConfig,
+            moduleName = module
+          )
+        ).toPath()
       }
-      .tag(NativeTags.Link)
+    }
 
   /** Config settings are called for each project, for each Scala version, and
    *  for test and app configurations. The total with 3 Scala versions equals 6
    *  times per project.
    */
   def scalaNativeConfigSettings(testConfig: Boolean): Seq[Setting[?]] = Seq(
+    nativeLink,
+    nativeLinkReleaseFast,
+    nativeLinkReleaseFull
+  ).flatMap(
+    PluginCompat.nativeLinkSettings(_, nativeLinkOutputKey, NativeTags.Link)
+  ) ++ Seq(
     auxiliaryClassFiles := Def.uncached {
       auxiliaryClassFiles.value :+ NirAuxiliaryClassFiles
     },
@@ -258,21 +295,35 @@ object ScalaNativePluginInternal {
       .withMode(Mode.releaseFast),
     nativeLinkReleaseFull / nativeConfig := nativeConfig.value
       .withMode(Mode.releaseFull),
-    nativeLinkReleaseFull := nativeLinkCachedTask(
+    nativeLink / nativeLinkOutputKey :=
+      nativeLinkOutputKeyTask(testConfig, "", nativeLink).value,
+    nativeLinkReleaseFast / nativeLinkOutputKey := nativeLinkOutputKeyTask(
       testConfig,
-      moduleSuffix = "-release-full",
-      linkKey = nativeLinkReleaseFull
+      "-release-fast",
+      nativeLinkReleaseFast
     ).value,
-    nativeLinkReleaseFast := nativeLinkCachedTask(
+    nativeLinkReleaseFull / nativeLinkOutputKey := nativeLinkOutputKeyTask(
       testConfig,
-      moduleSuffix = "-release-fast",
-      linkKey = nativeLinkReleaseFast
+      "-release-full",
+      nativeLinkReleaseFull
     ).value,
-    nativeLink := nativeLinkCachedTask(
-      testConfig,
-      moduleSuffix = "",
-      linkKey = nativeLink
-    ).value,
+    nativeLinkReleaseFull / PluginCompat.nativeLinkRun := Def.uncached(
+      nativeLinkRunTask(
+        testConfig,
+        "-release-full",
+        nativeLinkReleaseFull
+      ).value
+    ),
+    nativeLinkReleaseFast / PluginCompat.nativeLinkRun := Def.uncached(
+      nativeLinkRunTask(
+        testConfig,
+        "-release-fast",
+        nativeLinkReleaseFast
+      ).value
+    ),
+    nativeLink / PluginCompat.nativeLinkRun := Def.uncached(
+      nativeLinkRunTask(testConfig, "", nativeLink).value
+    ),
     console := console
       .dependsOn(Def.task {
         streams.value.log.warn(

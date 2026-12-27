@@ -256,7 +256,9 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
         case source: Relative => sourceCodeCache.findSources(source, pos)
         case _                => None
       }
-      .map(sourcePath => (sourcePath.getFileName().toString(), sourcePath.getParent().toString()))
+      .map(sourcePath =>
+        (sourcePath.getFileName().toString(), sourceCodeCache.debugDirectory(sourcePath))
+      )
       .getOrElse(("unknown", "unknown"))
 
   private def compileUnit(pos: nir.SourcePosition, isOptimized: Boolean): ir.MetadataRef = {
@@ -284,7 +286,9 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
   def toDILocation(pos: nir.SourcePosition, scopeId: nir.ScopeId): ir.DebugLocId = {
     val loc = functionBuilder.reserveDebugLoc()
     val scope = defnScopes.toDIScope(scopeId)
-    functionBuilder.debugLocAt(loc, toDILine(pos.line), toDIColumn(pos.column), scope)
+    // Line 0: not in the source, e.g. a shared block throwing exceptions of the runtime
+    if (pos.isEmpty) functionBuilder.debugLocAt(loc, 0, 0, scope)
+    else functionBuilder.debugLocAt(loc, toDILine(pos.line), toDIColumn(pos.column), scope)
   }
 
   // Types
@@ -693,6 +697,10 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
         }
 
       case Null | Nothing => basicType(Ptr)
+
+      // A class the program never loads, possible for the type of a field
+      // that is declared but never reached in granular builds
+      case _: RefKind => toMetadataType(nir.Rt.Object)
 
       case other =>
         throw new NotImplementedError(s"No idea how to dwarfise ${other.getClass().getName} $other")

@@ -222,6 +222,18 @@ private[scalanative] object IO {
     digest.digest()
   }
 
+  /** Unzip the members of the ZIP archive `archive` in `directory` to `target`.
+   */
+  def unzip(archive: Path, target: Path, directory: String): Unit = {
+    Files.createDirectories(target)
+    val zipFS = FileSystems.newFileSystem(archive, null: ClassLoader)
+    try {
+      val source = zipFS.getPath("/" + directory)
+      if (Files.isDirectory(source))
+        copyRecursive(source, target.resolve(directory))
+    } finally zipFS.close()
+  }
+
   /** Unzip all members of the ZIP archive `archive` to `target`. */
   def unzip(archive: Path, target: Path): Unit = {
     Files.createDirectories(target)

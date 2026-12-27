@@ -29,16 +29,8 @@ void scalanative_register_reflective_proxies(
  * codegen.ReflectiveProxyTable. */
 #define OBJECT_ARRAY_LINEAGE_INDEX 2
 
-/* Proxy for the reflectively called signature `key` on an instance of
- * `rtti`, or NULL when the class has none. */
-void *scalanative_dynmethod(Rtti *rtti, int32_t key) {
-    const ReflectiveProxyTable *table = reflectiveProxies;
-    if (table == NULL)
-        return NULL;
-    // Arrays of references share ObjectArray's proxies
-    if (Rtti_HasFlag(rtti, RTTI_FLAG_IS_ARRAY) &&
-        Rtti_ArrayScan(rtti) == RTTI_ARRAY_SCAN_REFERENCES)
-        rtti = rtti->lineage[OBJECT_ARRAY_LINEAGE_INDEX];
+static void *findProxy(const ReflectiveProxyTable *table, Rtti *rtti,
+                       int32_t key) {
     uint32_t classKey = (uint32_t)rtti->rt.flags >> RTTI_CLASS_KEY_SHIFT;
     uint32_t mask = (uint32_t)table->mask;
     uint32_t pos = (((uint32_t)key * 0x9e3779b1u) ^ classKey) & mask;
@@ -51,4 +43,31 @@ void *scalanative_dynmethod(Rtti *rtti, int32_t key) {
         pos = (pos + 1) & mask;
     }
     return NULL;
+}
+
+/* Proxy for the reflectively called signature `key` on an instance of
+ * `rtti`, or NULL when the class has none. */
+void *scalanative_dynmethod(Rtti *rtti, int32_t key) {
+    const ReflectiveProxyTable *table = reflectiveProxies;
+    if (table == NULL)
+        return NULL;
+    // Arrays of references share ObjectArray's proxies
+    if (Rtti_HasFlag(rtti, RTTI_FLAG_IS_ARRAY) &&
+        Rtti_ArrayScan(rtti) == RTTI_ARRAY_SCAN_REFERENCES)
+        rtti = rtti->lineage[OBJECT_ARRAY_LINEAGE_INDEX];
+    void *proxy = findProxy(table, rtti, key);
+    if (proxy != NULL)
+        return proxy;
+    // The table lists the classes the program knows of. Another one, of a
+    // library compiled apart, uses the proxy of its closest superclass
+    void **lineage = (void **)rtti->lineage;
+    for (int32_t i = 0; i < rtti->superclassCount; i++) {
+        int32_t slot = i % SCALANATIVE_RTTI_LINEAGE_SIZE;
+        if (i > 0 && slot == 0)
+            lineage = (void **)lineage[SCALANATIVE_RTTI_LINEAGE_SIZE];
+        void *inherited = findProxy(table, (Rtti *)lineage[slot], key);
+        if (inherited != NULL)
+            proxy = inherited;
+    }
+    return proxy;
 }

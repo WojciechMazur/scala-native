@@ -11,8 +11,8 @@ import scala.scalanative.runtime.{GC, RawPtr, RawSize, fromRawPtr, toRawPtr}
 import scala.scalanative.unsigned._
 
 /** Canonical strings of String.intern. The linker keeps one instance of each
- *  literal, listed in a section indexed on first use; other strings are held
- *  weakly, so the GC can reclaim them.
+ *  literal per image, listed in a section indexed on first use; other strings
+ *  are held weakly, so the GC can reclaim them.
  */
 private[lang] object InternedStrings {
 
@@ -31,13 +31,38 @@ private[lang] object InternedStrings {
 
   // Open addressing, at most half full, read-only once built
   private lazy val literals: Array[String] = {
-    val section = Proxy.stringListSection()
-    val start = loadRawPtr(section)
-    val end = loadRawPtr(elemRawPtr(section, castIntToRawSize(ptrSize)))
-    val count = (castRawPtrToLong(end) - castRawPtrToLong(start)) / ptrSize
+    val images = Proxy.imagesCount()
+    var count = 0L
+    var image = 0
+    while (image < images) {
+      count += listed(Proxy.stringListSection(image))
+      image += 1
+    }
     var capacity = 16
     while (capacity < count * 2) capacity <<= 1
     val table = new Array[String](capacity)
+    // The first instance added is the canonical one. The executable registers
+    // after the shared libraries it depends on.
+    image = images - 1
+    while (image >= 0) {
+      addLiterals(table, Proxy.stringListSection(image))
+      image -= 1
+    }
+    table
+  }
+
+  private def listed(section: RawPtr): Long =
+    if (castRawPtrToLong(section) == 0L) 0L
+    else {
+      val start = loadRawPtr(section)
+      val end = loadRawPtr(elemRawPtr(section, castIntToRawSize(ptrSize)))
+      (castRawPtrToLong(end) - castRawPtrToLong(start)) / ptrSize
+    }
+
+  private def addLiterals(table: Array[String], section: RawPtr): Unit = {
+    val count = listed(section)
+    val capacity = table.length
+    val start = if (count == 0L) section else loadRawPtr(section)
     var i = 0L
     while (i < count) {
       val ptr = loadRawPtr(elemRawPtr(start, castLongToRawSize(i * ptrSize)))
@@ -47,11 +72,10 @@ private[lang] object InternedStrings {
         var slot = spread(literal.hashCode()) & (capacity - 1)
         while (table(slot) != null && table(slot) != literal)
           slot = (slot + 1) & (capacity - 1)
-        table(slot) = literal
+        if (table(slot) == null) table(slot) = literal
       }
       i += 1
     }
-    table
   }
 
   private def find(table: Array[String], s: String, h: Int): String = {

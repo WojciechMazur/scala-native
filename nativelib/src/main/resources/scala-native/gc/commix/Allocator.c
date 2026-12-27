@@ -420,15 +420,10 @@ word_t *Allocator_lazySweep(Allocator *allocator, Heap *heap, uint32_t size) {
     word_t *object = NULL;
     Stats_DefineOrNothing(stats, heap->stats);
     Stats_RecordTime(stats, start_ns);
-    // mark as active
-    heap->lazySweep.lastActivity = BlockRange_Pack(1, heap->sweep.cursor);
     while (object == NULL && heap->sweep.cursor < heap->sweep.limit) {
-        Sweeper_Sweep(heap->stats, &heap->lazySweep.cursorDone,
-                      LAZY_SWEEP_MIN_BATCH, currentMutatorThread);
+        Sweeper_LazySweep(heap);
         object = Allocator_tryAlloc(allocator, size);
     }
-    // mark as inactive
-    heap->lazySweep.lastActivity = BlockRange_Pack(0, heap->sweep.cursor);
     while (object == NULL && !Sweeper_IsSweepDone(heap)) {
         object = Allocator_tryAlloc(allocator, size);
         if (object == NULL) {
@@ -543,10 +538,14 @@ INLINE word_t *Allocator_Alloc(Heap *heap, uint32_t size) {
 
     Allocator *allocator = &currentMutatorThread->allocator;
     word_t *start = allocator->cursor;
+    // No run yet: test before offsetting, adding to NULL is undefined
+    if (start == NULL) {
+        return Allocator_allocSlow(allocator, heap, size);
+    }
     word_t *end = (word_t *)((uint8_t *)start + size);
 
     // Checks if the end of the block overlaps with the limit
-    if (start == NULL || end > allocator->limit) {
+    if (end > allocator->limit) {
         return Allocator_allocSlow(allocator, heap, size);
     }
 

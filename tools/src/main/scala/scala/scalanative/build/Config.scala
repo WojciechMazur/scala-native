@@ -62,6 +62,11 @@ sealed trait Config {
   /** Sequence of all NIR locations. */
   def classPath: Seq[Path]
 
+  /** Entries of [[classPath]] made of the linked module itself. Granular builds
+   *  compile the others apart and keep them. When empty, only jars are.
+   */
+  def moduleClassPath: Seq[Path]
+
   /** Sequence of all Scala sources locations used when mapping binary symbols
    *  with original sources.
    */
@@ -95,6 +100,9 @@ sealed trait Config {
 
   /** Create a new config with given nir paths. */
   def withClassPath(value: Seq[Path]): Config
+
+  /** Create a new config with the given entries of the linked module. */
+  def withModuleClassPath(value: Seq[Path]): Config
 
   /** Create a new config with given Scala sources paths. */
   def withSourcesClassPath(value: Seq[Path]): Config
@@ -215,8 +223,8 @@ sealed trait Config {
 
   /** Generated code and the runtime keep frame pointers, and stack traces walk
    *  them. Compact unwind info on Apple arm64 needs them too. Outside Apple the
-   *  walk trusts frame records only in our own image, which a static library
-   *  shares with host code.
+   *  walk trusts frame records only in our own images, and a static library
+   *  shares its image with host code.
    */
   private[scalanative] lazy val keepsFramePointers: Boolean =
     (targetsAarch64 || targetsX86_64) && !targetsWindows &&
@@ -229,10 +237,11 @@ sealed trait Config {
   private[scalanative] lazy val usesSymbolTable: Boolean = !targetsApple
 
   /** Keeps mangled names out of the ELF dynamic symbol table, which `strip`
-   *  cannot remove.
+   *  cannot remove. Granular builds keep them: library code compiled apart is
+   *  not in the symbol table emitted for the program.
    */
   private[scalanative] lazy val hidesMangledSymbols: Boolean =
-    usesSymbolTable && !targetsWindows
+    usesSymbolTable && !targetsWindows && !compilerConfig.useGranularBuild
 
   // see https://no-color.org/
   private[scalanative] lazy val noColor: Boolean = sys.env.contains("NO_COLOR")
@@ -286,6 +295,7 @@ object Config {
       moduleName = "",
       mainClass = None,
       classPath = Seq.empty,
+      moduleClassPath = Seq.empty,
       sourcesClassPath = Seq.empty,
       compilerConfig = NativeConfig.empty
     )(Logger.default)
@@ -296,6 +306,7 @@ object Config {
       moduleName: String,
       mainClass: Option[String],
       classPath: Seq[Path],
+      moduleClassPath: Seq[Path],
       sourcesClassPath: Seq[Path],
       compilerConfig: NativeConfig
   )(implicit
@@ -316,6 +327,9 @@ object Config {
 
     def withClassPath(value: Seq[Path]): Config =
       copy(classPath = value)
+
+    def withModuleClassPath(value: Seq[Path]): Config =
+      copy(moduleClassPath = value)
 
     def withSourcesClassPath(value: Seq[Path]): Config =
       copy(sourcesClassPath = value)
@@ -386,6 +400,7 @@ object Config {
           | - buildPath:        $buildPath
           | - mainClass:        $mainClass
           | - classPath:        ${formatClassPath(classPath)}
+          | - moduleClassPath:  ${formatClassPath(moduleClassPath)}
           | - sourcesClasspath: ${formatClassPath(sourcesClassPath)}
           | - compilerConfig:   $compilerConfig
           |)""".stripMargin

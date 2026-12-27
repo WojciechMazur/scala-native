@@ -388,12 +388,18 @@ class IncCompilationTest extends codegen.CodeGenSpec {
         "A",
         defaultNativeConfig.withOptimize(false)
       ).withBaseDir(outDir.resolve("build"))
-      def compileA(marker: String): Unit = compiler.compile(
-        s"""|object A {
-            |  @noinline def $marker(): Int = 1
-            |  def main(args: Array[String]): Unit = println($marker())
-            |}""".stripMargin
-      )
+      // IR files are named by the paths of sources
+      val sources = Files.createDirectory(outDir.resolve("sources"))
+      def compileA(marker: String): Unit = {
+        IO.write(
+          sources.resolve("A.scala"),
+          s"""|object A {
+              |  @noinline def $marker(): Int = 1
+              |  def main(args: Array[String]): Unit = println($marker())
+              |}""".stripMargin
+        )
+        compiler.compile(sources)
+      }
       def read(p: Path): String = new String(Files.readAllBytes(p))
 
       compileA("markerOne")

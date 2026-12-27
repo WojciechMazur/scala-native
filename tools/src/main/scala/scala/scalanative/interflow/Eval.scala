@@ -245,7 +245,7 @@ private[interflow] trait Eval { self: Interflow =>
           (dtarget, eargs) match {
             case (nir.Val.Global(name: nir.Global.Member, _), _)
                 if shallInline(name, eargs) =>
-              `inline`(name, eargs)
+              `inline`(name, eargs, srcPosition)
             case PolyInlined(polyInlined) =>
               polyInlined
             case _ =>
@@ -415,6 +415,16 @@ private[interflow] trait Eval { self: Interflow =>
           else realType
         }
 
+        // Granular builds: other libraries may add implementations, so only
+        // targets that cannot be overridden are known
+        val openWorld = objty match {
+          // Unresolved: only called by the code of a class compiled apart
+          case ExactClassRef(cls, _) => granular && cls.resolve(sig).isEmpty
+          case ClassRef(_) if !sig.isVirtual                        => false
+          case ScopeRef(scope) if granular && !isClosed(scope, sig) =>
+            cannotBeOverridden(scope, sig).isEmpty
+          case _ => false
+        }
         val targets = objty match {
           case nir.Type.Null =>
             Seq.empty
@@ -422,19 +432,30 @@ private[interflow] trait Eval { self: Interflow =>
             cls.resolve(sig).toSeq
           case ClassRef(cls) if !sig.isVirtual =>
             cls.resolve(sig).toSeq
+          case ScopeRef(scope)
+              if granular && !openWorld && !isClosed(scope, sig) =>
+            cannotBeOverridden(scope, sig).toSeq
           case ScopeRef(scope) =>
-            analysis.targets(scope, sig)
+            val targets = analysis.targets(scope, sig)
+            // Visit the targets of polymorphic calls once, not per call site
+            if (targets.size > 1 &&
+                shallVisitTargets(scope, sig, asEntries = false))
+              targets.foreach(visitRoot)
+            targets
           case _ =>
             bailOut
         }
 
-        if (targets.size == 0) {
+        if (openWorld) {
+          // Several targets were visited above
+          if (targets.size == 1) targets.foreach(visitRoot)
+          delay(nir.Op.Method(materialize(obj), sig))
+        } else if (targets.size == 0) {
           emit(nir.Op.Method(materialize(obj), sig))
           nir.Val.Zero(nir.Type.Nothing)
         } else if (targets.size == 1) {
           nir.Val.Global(targets.head, nir.Type.Ptr)
         } else {
-          targets.foreach(visitRoot)
           delay(nir.Op.Method(materialize(obj), sig))
         }
       case nir.Op.Dynmethod(obj, dynsig) =>
@@ -485,8 +506,9 @@ private[interflow] trait Eval { self: Interflow =>
         def neverIs(scope: ScopeInfo): Boolean =
           (scope, refty) match {
             case (cls: Class, ScopeRef(target: Class)) => !target.is(cls)
-            case (cls: Class, _)                       => cls.subclasses.isEmpty
-            case _                                     => false
+            case (cls: Class, _)                       =>
+              if (isClosed(cls)) cls.subclasses.isEmpty else cls.attrs.isFinal
+            case _ => false
           }
         def objNotNull =
           delay(nir.Op.Comp(nir.Comp.Ine, nir.Rt.Object, obj, nir.Val.Null))
@@ -1217,8 +1239,11 @@ private[interflow] trait Eval { self: Interflow =>
         visiting = clsName :: visiting
 
         val init = clsName.member(nir.Sig.Ctor(Seq.empty))
+        // The constructor of a module compiled apart may do anything
+        def isCompiledApart = maybeOriginal(init).exists(_.insts.isEmpty)
         val isPure =
-          !shallVisit(init) ||
+          if (!shallVisit(init)) !isCompiledApart
+          else
             visitDuplicate(init, argumentTypes(init)).fold(false)(
               isPureModuleCtor
             )

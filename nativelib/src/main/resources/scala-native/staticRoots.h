@@ -9,18 +9,20 @@
 extern "C" {
 #endif
 
-/* Registers the global objects section as GC roots. Called after GC
- * initialization, before Scala initializers.
+/* Registers the global objects sections of every loaded image as GC roots,
+ * and of images loaded later when they register. Called by the program after
+ * GC initialization, before Scala initializers.
  */
-SN_SECTION_LOCAL void scalanative_register_static_roots(void);
+void scalanative_register_static_roots(void);
 
 /* Whether `object` lives in static storage (a class, a string literal, a
  * constant module) and so is never collected.
  */
 SN_SECTION_LOCAL bool scalanative_is_static_object(void *object);
 
-/* Cache of array classes by component, see runtime.ArrayClassCache. */
-SN_SECTION_LOCAL extern void **scalanative_array_class_cache;
+/* Cache of array classes by component, see runtime.ArrayClassCache. Inlined
+ * code of other images reads it. */
+extern void **scalanative_array_class_cache;
 
 /* Allocates zeroed memory for a class created at runtime. It is never freed.
  * Returns NULL when the pool is full.

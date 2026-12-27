@@ -98,6 +98,20 @@ private[codegen] abstract class AbstractCodeGen(
   generated.sizeHint(1024)
   private val externSigMembers = mutable.Map.empty[nir.Sig, nir.Global.Member]
 
+  /** Declare C functions and globals as weak references: library units are
+   *  compiled for any program and may refer to symbols a platform or
+   *  configuration lacks, from code no program using them reaches.
+   */
+  protected def weakExterns: Boolean = false
+
+  /** Code of a shared library: globals are visible to other images, which refer
+   *  to class metadata, and no definition is assumed local to an executable.
+   */
+  protected def sharedLibrary: Boolean = false
+
+  /** Symbols of the C declarations referenced weakly, see `weakExterns`. */
+  final val weakExternSymbols = mutable.Set.empty[String]
+
   // Globals defined by the file, in order
   private val definedGlobals = new ir.IntBuf(1024)
 
@@ -202,7 +216,7 @@ private[codegen] abstract class AbstractCodeGen(
     val flags = List.newBuilder[ir.MetadataRef]
     if (!platform.targetsWindows) {
       flags += flag(ModFlagMin, "PIC Level", PIC_LEVEL)
-      if (meta.config.buildTarget == BuildTarget.Application)
+      if (meta.config.buildTarget == BuildTarget.Application && !sharedLibrary)
         flags += flag(ModFlagMax, "PIE Level", PIE_LEVEL)
     }
     if (generateDebugMetadata) {
@@ -312,24 +326,41 @@ private[codegen] abstract class AbstractCodeGen(
     }
 
   /** The declaration of `n`, also if defined. */
-  private def declaration(n: nir.Global.Member, mn: String): ir.Global =
-    env(n) match {
+  private def declaration(n: nir.Global.Member, mn: String): ir.Global = {
+    val defn = env(n)
+    val linkage =
+      // LLVM intrinsics are no symbols
+      if (weakExterns && isC(defn) && !mn.startsWith("llvm.")) {
+        weakExternSymbols += mn
+        ir.Linkage.ExternWeak
+      } else ir.Linkage.External
+    defn match {
       case nir.Defn.Var(_, _, ty, _) =>
-        variableDeclaration(n, mn, ty, isConst = false)
+        variableDeclaration(n, mn, ty, isConst = false, linkage)
       case nir.Defn.Const(_, _, ty, _) =>
-        variableDeclaration(n, mn, ty, isConst = true)
+        variableDeclaration(n, mn, ty, isConst = true, linkage)
       case nir.Defn.Declare(attrs, _, sig) =>
-        functionDeclaration(mn, attrs, sig)
+        functionDeclaration(mn, attrs, sig, linkage)
       case nir.Defn.Define(attrs, _, sig, _, _) =>
-        functionDeclaration(mn, attrs, sig)
+        functionDeclaration(mn, attrs, sig, linkage)
       case _ => unreachable
     }
+  }
+
+  private def isC(defn: nir.Defn): Boolean = defn match {
+    case nir.Defn.Declare(attrs, name, _) =>
+      (attrs.isExtern || name.sig.isExtern) && !defn.isExternRedirect
+    case nir.Defn.Var(attrs, _, _, _)   => attrs.isExtern
+    case nir.Defn.Const(attrs, _, _, _) => attrs.isExtern
+    case _                              => false
+  }
 
   private def variableDeclaration(
       n: nir.Global.Member,
       mn: String,
       ty: nir.Type,
-      isConst: Boolean
+      isConst: Boolean,
+      linkage: ir.Linkage = ir.Linkage.External
   ): ir.Global.Variable = {
     def declare(valueType: ir.TypeId, attrs: ir.GlobalAttrs) =
       ir.Global.Variable(mn, valueType, isConst, ir.Value.None, attrs)
@@ -339,14 +370,15 @@ private[codegen] abstract class AbstractCodeGen(
         // it from the global offset table.
         declare(types.i8, ir.GlobalAttrs(visibility = ir.Visibility.Hidden))
       case _ =>
-        declare(llvmType(ty), ir.GlobalAttrs.default)
+        declare(llvmType(ty), ir.GlobalAttrs(linkage = linkage))
     }
   }
 
   private def functionDeclaration(
       mn: String,
       attrs: nir.Attrs,
-      sig: nir.Type.Function
+      sig: nir.Type.Function,
+      linkage: ir.Linkage
   ): ir.Global.Function =
     ir.Global.Function(
       mn,
@@ -355,7 +387,7 @@ private[codegen] abstract class AbstractCodeGen(
       functionAttrs(attrs, sig.ret, isDecl = true),
       ir.Value.None,
       ir.MetadataRef.None,
-      ir.GlobalAttrs.default,
+      ir.GlobalAttrs(linkage = linkage),
       null
     )
 
@@ -381,6 +413,12 @@ private[codegen] abstract class AbstractCodeGen(
     // See Metadata.keepFramePointers
     if (meta.keepFramePointers && !isDecl)
       fn += ir.Attribute.Str("frame-pointer", "non-leaf")
+    if (meta.keepStackFrames && !isDecl) {
+      fn += ir.Attribute.Str("disable-tail-calls", "true")
+      if (attrs.opt != nir.Attr.NoOpt &&
+          attrs.inlineHint == nir.Attr.MayInline)
+        add(ir.AttributeKind.NoInline)
+    }
     moduleBuilder.attributes.list(
       fn = moduleBuilder.attributes.set(fn.toSeq: _*),
       ret = returnAttrs(retty)
@@ -424,9 +462,13 @@ private[codegen] abstract class AbstractCodeGen(
     val known = dereferenceableSizes.get(refty.className)
     if (known != null) known.longValue()
     else {
-      val size = meta.analysis.infos(refty.className) match {
-        case info: linker.Trait => meta.layout(meta.analysis.ObjectClass).size
-        case info: linker.Class => meta.layout(info).size
+      val size = meta.analysis.infos.get(refty.className) match {
+        case Some(_: linker.Trait) =>
+          meta.layout(meta.analysis.ObjectClass).size
+        case Some(info: linker.Class) => meta.layout(info).size
+        // Library units compile code mentioning classes outside the
+        // classpath, any object is at least as large as java.lang.Object
+        case _ if meta.granular => meta.layout(meta.analysis.ObjectClass).size
         case _                  => unreachable
       }
       dereferenceableSizes.put(refty.className, size)
@@ -568,7 +610,8 @@ private[codegen] abstract class AbstractCodeGen(
   }
 
   /** Every module defines the literals it uses, merged by the linker into one
-   *  instance per content. The list entry shares the literal's comdat.
+   *  instance per content and image: the shared libraries of a granular build
+   *  have their own. The list entry shares the literal's comdat.
    */
   private def stringLiteral(symbol: String, value: nir.Val): ir.GlobalId = {
     val init = constValue(value)
@@ -882,24 +925,40 @@ private[codegen] abstract class AbstractCodeGen(
           )
         case None =>
           val section = meta.globalSections.forGlobal(name)
+          val visibility =
+            if (sharedLibrary) ir.Visibility.Default
+            else ir.Visibility.Hidden
           // Of the type of the value, which may not be the declared one
           val init = value(rhs)
           val sectionAlign = ir.Alignment(platform.sizeOfPtr)
+          // Library units and the program each define the array classes they
+          // use. In shared libraries the loader picks one of the copies.
+          val isMerged = meta.granular && (
+            nir.Type.isSyntheticArrayClass(name.owner) ||
+            nir.Type.isArrayMarker(name.owner)
+          )
+          val comdat =
+            if (!isMerged || meta.buildConfig.targetsApple) ir.ComdatId.None
+            else arrayClassComdat(name.owner)
           val globalAttrs = section match {
             case Some(section) if section.anonymous =>
               ir.GlobalAttrs(
                 linkage = ir.Linkage.Private,
                 section = section.llvmName(meta.buildConfig),
-                align = sectionAlign
+                align = sectionAlign,
+                comdat = comdat
               )
             case Some(section) =>
               ir.GlobalAttrs(
-                visibility = ir.Visibility.Hidden,
+                linkage =
+                  if (isMerged) ir.Linkage.WeakODR else ir.Linkage.External,
+                visibility = visibility,
                 section = section.llvmName(meta.buildConfig),
-                align = sectionAlign
+                align = sectionAlign,
+                comdat = comdat
               )
             case None =>
-              ir.GlobalAttrs(visibility = ir.Visibility.Hidden)
+              ir.GlobalAttrs(visibility = visibility)
           }
           moduleBuilder.redeclare(
             id,
@@ -918,6 +977,19 @@ private[codegen] abstract class AbstractCodeGen(
       }
     id
   }
+
+  // Of the RTTI and of the entries listing it
+  private def arrayClassComdat(cls: nir.Global.Top): ir.ComdatId =
+    arrayClassComdats.getOrElseUpdate(
+      cls, {
+        val rtti = cls.member(nir.Sig.Generated("type"))
+        val comdat = moduleBuilder.comdat(mangled(rtti))
+        moduleBuilder.placeComdat(comdat)
+        comdat
+      }
+    )
+  private val arrayClassComdats =
+    mutable.Map.empty[nir.Global.Top, ir.ComdatId]
 
   private val usedGlobals = mutable.UnrolledBuffer.empty[nir.Global]
 

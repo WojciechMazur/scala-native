@@ -79,12 +79,31 @@ object ArrayClasses {
   // RTTI size of ObjectArray, set when `classes` is initialized
   private var objectArrayClassSize: RawSize = _
 
-  // Starts with the classes defined by the linker
+  // Starts with the classes defined by the linker. Several images of a granular
+  // build can list the same class.
   private lazy val classes: ConcurrentHashMap[Class[_], Class[_]] = {
     val map = new ConcurrentHashMap[Class[_], Class[_]]
+    val images = castRawSizeToLong(StaticRoots.imagesCount())
+    var image = 0L
+    while (image < images) {
+      val sections = StaticRoots.imageAt(castLongToRawSize(image))
+      if (castRawPtrToLong(sections) != 0L)
+        // The list of array classes is the sixth {start, end} range
+        addLinked(
+          map,
+          elemRawPtr(sections, castIntToRawSize(10 * _Class.PtrSize))
+        )
+      image += 1
+    }
+    map
+  }
+
+  private def addLinked(
+      map: ConcurrentHashMap[Class[_], Class[_]],
+      section: RawPtr
+  ): Unit = {
     val ptrSize = _Class.PtrSize
     val entrySize = 2 * ptrSize // {RTTI, RTTI size}
-    val section = StaticRoots.arrayClassesSection()
     val start = loadRawPtr(section)
     val end = loadRawPtr(elemRawPtr(section, castIntToRawSize(ptrSize)))
     val size = castRawPtrToLong(end) - castRawPtrToLong(start)
@@ -102,7 +121,6 @@ object ArrayClasses {
       }
       offset += entrySize
     }
-    map
   }
 
   @alwaysinline private def is(cls: _Class[_], other: Class[_]): Boolean =

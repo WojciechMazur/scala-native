@@ -67,9 +67,39 @@ private[scalanative] object LambdaClasses {
       )
   }
 
+  /** Granular builds: lambdas share classes only within the class declaring
+   *  their implementations, so that these classes belong to its library.
+   */
+  def withOwners(defn: nir.Defn.Define): nir.Defn.Define = {
+    val hasLambdas = defn.insts.exists {
+      case nir.Inst.Let(_, _: nir.Op.Lambda, _) => true
+      case _                                    => false
+    }
+    if (!hasLambdas) defn
+    else
+      defn.copy(insts = defn.insts.map {
+        case inst @ nir.Inst.Let(
+              id,
+              nir.Op.Lambda(desc, impl: nir.Val.Global, captures),
+              unwind
+            ) =>
+          nir.Inst.Let(
+            id,
+            nir.Op.Lambda(
+              desc.copy(owner = Some(impl.name.top)),
+              impl,
+              captures
+            ),
+            unwind
+          )(inst.pos, inst.scopeId)
+        case inst => inst
+      })(defn.pos)
+  }
+
   /** Abstract class of the shape holding the captures */
-  def synthesize(desc: nir.LambdaDescriptor): Seq[nir.Defn] = {
-    implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
+  def synthesize(
+      desc: nir.LambdaDescriptor
+  )(implicit pos: nir.SourcePosition): Seq[nir.Defn] = {
     val cls = nir.Defn.Class(
       attrs = nir.Attrs.None.withIsAbstract(true),
       name = desc.className,
@@ -83,8 +113,9 @@ private[scalanative] object LambdaClasses {
   }
 
   /** Subclass of the shape class calling implementations through `fn` */
-  def synthesizeGeneric(desc: nir.LambdaDescriptor): Seq[nir.Defn] = {
-    implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
+  def synthesizeGeneric(
+      desc: nir.LambdaDescriptor
+  )(implicit pos: nir.SourcePosition): Seq[nir.Defn] = {
     implicit val scopeId: nir.ScopeId = nir.ScopeId.TopLevel
     val name = desc.genericClassName
     val cls = nir.Defn.Class(

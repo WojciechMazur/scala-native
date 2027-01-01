@@ -4,6 +4,8 @@ package nir
 import java.lang.Double.doubleToRawLongBits
 import java.lang.Float.floatToRawIntBits
 
+import scala.util.hashing.MurmurHash3
+
 /** A NIR value. */
 sealed abstract class Val {
 
@@ -361,7 +363,9 @@ object Val {
       case that: ByteString => java.util.Arrays.equals(bytes, that.bytes)
       case _                => false
     }
-    override def hashCode(): scala.Int = java.util.Arrays.hashCode(bytes)
+    // Not Arrays.hashCode, equal for "Aa" and "BB": incremental builds compare
+    // the hashes of definitions. Kept, the bytes may be a whole embedded file
+    override lazy val hashCode: scala.Int = MurmurHash3.bytesHash(bytes)
   }
 
   /** A local SSA variable. */

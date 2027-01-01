@@ -540,10 +540,7 @@ private[scalanative] object TextWriter extends ModuleWriter {
           bytes(i) & 0xff match {
             case '\\'                                   => out.str("\\\\")
             case c if c < 0x20 || c == '"' || c >= 0x7f =>
-              val hex = Integer.toHexString(c)
-              out.char('\\')
-              if (hex.length < 2) out.char('0')
-              out.str(hex)
+              out.char('\\').char(Character.forDigit(c >> 4, 16)).char(Character.forDigit(c & 15, 16))
             case c => out.char(c.toChar)
           }
           i += 1

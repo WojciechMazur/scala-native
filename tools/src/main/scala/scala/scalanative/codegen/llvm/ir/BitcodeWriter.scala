@@ -898,22 +898,20 @@ private[ir] final class BitcodeEncoder(m: Module) {
         // All zeros (empty included) is zeroinitializer; a string record cannot be empty
         case Constant.DataArray(_, data) if isZero(data) => s.emitRecord(Code.Constant.Null, constNullAbbrev)
         case Constant.DataArray(_, data)                 =>
-          // A C string: its only zero is the last byte, which is not written
-          val isCString = indexOfZero(data) == data.length - 1
-          val n = if (isCString) data.length - 1 else data.length
-          var char6 = isCString
-          var ascii = isCString
+          // A C string, whose only zero is its last byte, is written without it if it is ASCII. Others are written
+          // as strings with the zero: C strings have no abbreviation for 8-bit characters
+          val n = data.length - 1
+          var ascii = indexOfZero(data) == n
+          var char6 = ascii
           var k = 0
-          while (k < n) {
+          while (ascii && k < n) {
             val b = data(k) & 0xff
-            rec += b
             char6 &&= isChar6(b)
-            ascii &&= b < 0x80
+            ascii = b < 0x80
             k += 1
           }
-          if (isCString)
-            s.emitRecord(Code.Constant.CString, if (char6) cstring6Abbrev else if (ascii) cstring7Abbrev else 0)
-          else s.emitRecord(Code.Constant.String, string8Abbrev)
+          if (ascii) s.emitByteRecord(Code.Constant.CString, if (char6) cstring6Abbrev else cstring7Abbrev, data, n)
+          else s.emitByteRecord(Code.Constant.String, string8Abbrev, data, data.length)
         case Constant.Expr(op, _, operands, flags, srcTy) =>
           op match {
             case ExprOp.Cast(cast) =>

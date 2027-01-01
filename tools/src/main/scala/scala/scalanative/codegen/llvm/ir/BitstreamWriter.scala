@@ -226,19 +226,28 @@ private[ir] final class BitstreamWriter(initialBytes: Int = 1 << 16) {
 
   // Records
 
-  /** Emits [[record]] as record `code`, with the abbreviation `abbrev` if not 0, and clears it. */
-  def emitRecord(code: Code.Record, abbrev: Code.Abbrev = 0): Unit = {
-    val r = record
+  /** Emits what comes before the fields of record `code`, returns the operands of `abbrev`, null if it is 0. */
+  private def startRecord(code: Code.Record, abbrev: Code.Abbrev): Abbreviation =
     if (abbrev == 0) {
       emit(Code.Abbrev.UnabbrevRecord, codeWidth)
       emitVBR(code, Code.Width.UnabbrevField)
-      emitVBR(r.size, Code.Width.UnabbrevField)
-      var i = 0
-      while (i < r.size) { emitVBR(r(i), Code.Width.UnabbrevField); i += 1 }
+      null
     } else {
       emit(abbrev, codeWidth)
       val ops = abbreviation(abbrev)
       emitScalar(ops(0), code)
+      ops
+    }
+
+  /** Emits [[record]] as record `code`, with the abbreviation `abbrev` if not 0, and clears it. */
+  def emitRecord(code: Code.Record, abbrev: Code.Abbrev = 0): Unit = {
+    val r = record
+    val ops = startRecord(code, abbrev)
+    if (ops == null) {
+      emitVBR(r.size, Code.Width.UnabbrevField)
+      var i = 0
+      while (i < r.size) { emitVBR(r(i), Code.Width.UnabbrevField); i += 1 }
+    } else {
       var i = 1
       var field = 0
       while (i < ops.length) {
@@ -261,14 +270,27 @@ private[ir] final class BitstreamWriter(initialBytes: Int = 1 << 16) {
     r.clear()
   }
 
+  /** Emits record `code` whose fields are the first `length` of `bytes`, unsigned, with the abbreviation `abbrev` if
+   *  not 0: the code, then an array. They do not go through [[record]], which takes 8 bytes a field: a constant may be
+   *  a whole embedded file.
+   */
+  def emitByteRecord(code: Code.Record, abbrev: Code.Abbrev, bytes: Array[Byte], length: Int): Unit = {
+    val ops = startRecord(code, abbrev)
+    assert(ops == null || ops(1) == array, s"abbreviation $abbrev is not of an array")
+    emitVBR(length, if (ops == null) Code.Width.UnabbrevField else Code.Width.ArrayLength)
+    val elem = if (ops == null) vbr(Code.Width.UnabbrevField) else ops(2)
+    // With some spare room: else the first write after a large constant doubles the buffer
+    out.ensure(length + length / 8)
+    var i = 0
+    while (i < length) { emitScalar(elem, bytes(i) & 0xff); i += 1 }
+  }
+
   /** Emits [[record]] followed by a blob of `length` bytes from `blob` with the abbreviation `abbrev`, whose last
    *  operand is the blob, and clears it.
    */
   def emitRecordWithBlob(code: Code.Record, abbrev: Code.Abbrev, blob: Array[Byte], length: Int): Unit = {
     val r = record
-    emit(abbrev, codeWidth)
-    val ops = abbreviation(abbrev)
-    emitScalar(ops(0), code)
+    val ops = startRecord(code, abbrev)
     var i = 1
     while (i < ops.length - 1) {
       emitScalar(ops(i), r(i - 1))

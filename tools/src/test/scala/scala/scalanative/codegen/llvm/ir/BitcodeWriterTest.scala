@@ -463,6 +463,31 @@ class BitcodeWriterTest {
     roundTrip(m.finish())
   }
 
+  @Test def byteArrays(): Unit = {
+    val m = new ModuleBuilder("x86_64-unknown-linux-gnu")
+    import m.{constants, types}
+    val allBytes = Array.tabulate(256)(_.toByte)
+    val nul = Array[Byte](0)
+    val contents = Seq(
+      "allBytes" -> allBytes,
+      "allBytesEndingWithNul" -> (allBytes ++ nul),
+      "allBytesButNul" -> allBytes.tail,
+      // C strings of 6, 7 and 8 bits a character
+      "char6" -> ("aZ09._".getBytes(UTF_8) ++ nul),
+      "char7" -> (allBytes.slice(1, 128) ++ nul),
+      "char8" -> (allBytes.tail ++ nul),
+      "nul" -> nul,
+      "large" -> Array.tabulate((1 << 20) + 3)(i => (i * 31 >> 3).toByte),
+      "largeText" -> (Array.fill(1 << 20)("text\n".getBytes(UTF_8)).flatten ++ nul)
+    )
+    contents.foreach {
+      case (name, bytes) =>
+        val data = constants.data(types.array(bytes.length, types.i8), bytes)
+        m.place(m.variable(name, isConstant = true, Value.const(data), GlobalAttrs.default))
+    }
+    roundTrip(m.finish())
+  }
+
   @Test def windowsExceptionHandling(): Unit = {
     val m = new ModuleBuilder("x86_64-pc-windows-msvc")
     import m.{constants, names, types}

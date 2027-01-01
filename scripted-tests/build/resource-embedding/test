@@ -3,6 +3,8 @@
 > projectC/run
 > projectD/run
 > projectE/run
+> set projectE / nativeConfig ~= { _.withEmitTextualIR(true) }
+> projectE/run
 > projectF/run
 > projectG/run
 > projectH/run

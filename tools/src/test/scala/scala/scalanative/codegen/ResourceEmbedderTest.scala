@@ -18,18 +18,51 @@ class ResourceEmbedderTest {
 
   @After def cleanup(): Unit = build.IO.deleteRecursive(tmp)
 
-  private def entry(files: (String, String)*): Path = {
+  private def entry(files: (String, String)*): Path =
+    binaryEntry(files.map {
+      case (name, content) => name -> content.getBytes(UTF_8)
+    }: _*)
+
+  private def binaryEntry(files: (String, Array[Byte])*): Path = {
     val dir = Files.createTempDirectory(tmp, "entry")
     files.foreach {
-      case (name, content) =>
-        build.IO.write(dir.resolve(name), content.getBytes(UTF_8))
+      case (name, content) => build.IO.write(dir.resolve(name), content)
     }
     dir
   }
 
-  private def embed(classpath: Path*)(
+  private def array(defns: Seq[nir.Defn.Var], name: String): Seq[nir.Val] =
+    defns
+      .collectFirst {
+        case nir.Defn.Var(
+              _,
+              nir.Global.Member(_, sig),
+              _,
+              nir.Val.Const(nir.Val.ArrayValue(_, values))
+            ) if sig == nir.Sig.Extern(name).mangled =>
+          values
+      }
+      .getOrElse(throw new AssertionError(s"$name not found"))
+
+  /** The embedded bytes, checked against the lengths next to them. */
+  private def bytes(
+      defns: Seq[nir.Defn.Var],
+      name: String
+  ): Seq[Array[Byte]] = {
+    val values = array(defns, name).map {
+      case nir.Val.Const(nir.Val.ByteString(bytes)) => bytes
+      case other => throw new MatchError(other)
+    }
+    assertEquals(
+      values.map(v => nir.Val.Int(v.length)),
+      array(defns, name + "_lengths")
+    )
+    values
+  }
+
+  private def embedBytes(classpath: Path*)(
       rules: (String, ResourceMergeStrategy)*
-  ): Seq[(String, String)] = {
+  ): Seq[(String, Array[Byte])] = {
     val defns = ResourceEmbedder(
       Config.empty
         .withClassPath(classpath)
@@ -40,29 +73,17 @@ class ResourceEmbedderTest {
             .withResourceMergeStrategies(rules)
         )
     )
-    def strings(name: String): Seq[String] =
-      defns
-        .collectFirst {
-          case nir.Defn.Var(
-                _,
-                nir.Global.Member(_, sig),
-                _,
-                nir.Val.Const(nir.Val.ArrayValue(_, values))
-              ) if sig == nir.Sig.Extern(name).mangled =>
-            values.map {
-              case nir.Val.Const(nir.Val.ArrayValue(_, bytes)) =>
-                val content = bytes.map {
-                  case nir.Val.Byte(b) => b
-                  case other           => throw new MatchError(other)
-                }
-                new String(content.toArray, UTF_8)
-              case other => throw new MatchError(other)
-            }
-        }
-        .getOrElse(throw new AssertionError(s"$name not found"))
-    strings("__scala_native_resources_all_path")
-      .zip(strings("__scala_native_resources_all_content"))
+    bytes(defns, "__scala_native_resources_all_path")
+      .map(new String(_, UTF_8))
+      .zip(bytes(defns, "__scala_native_resources_all_content"))
   }
+
+  private def embed(classpath: Path*)(
+      rules: (String, ResourceMergeStrategy)*
+  ): Seq[(String, String)] =
+    embedBytes(classpath: _*)(rules: _*).map {
+      case (path, content) => path -> new String(content, UTF_8)
+    }
 
   private lazy val a = entry("x.conf" -> "a", "dir/x.conf" -> "same")
   private lazy val b = entry("x.conf" -> "b\n", "dir/x.conf" -> "same")
@@ -104,6 +125,30 @@ class ResourceEmbedderTest {
     )
     assertTrue(e.getMessage(), e.getMessage().contains(s"/x.conf: [$a, $b]"))
     assertFalse(e.getMessage(), e.getMessage().contains("/dir/x.conf"))
+  }
+
+  @Test def embedsAnyContent(): Unit = {
+    val contents = Seq(
+      "all-bytes" -> Array.tabulate(512)(_.toByte),
+      "empty" -> Array.emptyByteArray,
+      "nul" -> Array[Byte](0),
+      "nul-at-end" -> Array[Byte](1, 0),
+      "large" -> Array.tabulate(3 << 20)(i => (i * 31 >> 3).toByte)
+    )
+    val embedded = embedBytes(binaryEntry(contents: _*))().toMap
+    assertEquals(contents.size, embedded.size)
+    contents.foreach {
+      case (name, content) =>
+        assertArrayEquals(name, content, embedded("/" + name))
+    }
+  }
+
+  // Incremental builds compare the hashes of definitions
+  @Test def hashDependsOnContent(): Unit = {
+    def hash(content: String) =
+      nir.Val.ByteString(content.getBytes(UTF_8)).hashCode
+    assertEquals(hash("Aa"), hash("Aa"))
+    assertNotEquals(hash("Aa"), hash("BB"))
   }
 
   @Test def strategiesByName(): Unit = {

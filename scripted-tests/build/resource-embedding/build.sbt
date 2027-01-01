@@ -52,10 +52,17 @@ lazy val projectD = (project in file("D"))
     scalaVersion := commonScalaVersion
   )
 
-// Binary files with bytes 0x00 and 0xFF
+// Binary files with bytes 0x00 and 0xFF, empty and large files
 lazy val projectE = (project in file("E"))
   .enablePlugins(ScalaNativePlugin)
   .settings(
+    Compile / resourceGenerators += Def.task {
+      Seq(0, 1, 256, 5 << 20).map { size =>
+        val file = (Compile / resourceManaged).value / s"generated-$size"
+        IO.write(file, Array.tabulate(size)(i => (i * 31 >> 3).toByte))
+        file
+      }
+    }.taskValue,
     nativeConfig ~= {
       _.withEmbedResources(true)
     },

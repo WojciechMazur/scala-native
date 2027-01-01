@@ -146,15 +146,8 @@ private[scalanative] object ResourceEmbedder {
 
     val embedded = mergeDuplicates(config, foundFiles)
 
-    val pathValues = embedded.map { resource =>
-      val encodedPath = resource.pathName.getBytes().map(nir.Val.Byte(_))
-      nir.Val.ArrayValue(nir.Type.Byte, encodedPath.toSeq)
-    }
-
-    val contentValues = embedded.map { resource =>
-      val encodedContent = resource.content.map(nir.Val.Byte(_))
-      nir.Val.ArrayValue(nir.Type.Byte, encodedContent.toSeq)
-    }
+    val paths = embedded.map(_.pathName.getBytes())
+    val contents = embedded.map(_.content)
 
     def generateArrayVar(name: String, arrayValue: nir.Val.ArrayValue) = {
       nir.Defn.Var(
@@ -191,27 +184,26 @@ private[scalanative] object ResourceEmbedder {
       Seq(
         generateExtern2DArray(
           "__scala_native_resources_all_path",
-          pathValues.toIndexedSeq.map(nir.Val.Const(_))
+          paths.map(path => nir.Val.Const(nir.Val.ByteString(path)))
         ),
         generateExtern2DArray(
           "__scala_native_resources_all_content",
-          contentValues.toIndexedSeq.map(nir.Val.Const(_))
+          contents.map(content => nir.Val.Const(nir.Val.ByteString(content)))
         ),
+        // The NUL that ends a ByteString is not part of the lengths
         generateExternLongArray(
           "__scala_native_resources_all_path_lengths",
-          pathValues.toIndexedSeq.map(path => nir.Val.Int(path.values.length))
+          paths.map(path => nir.Val.Int(path.length))
         ),
         generateExternLongArray(
           "__scala_native_resources_all_content_lengths",
-          contentValues.toIndexedSeq.map(content =>
-            nir.Val.Int(content.values.length)
-          )
+          contents.map(content => nir.Val.Int(content.length))
         ),
         nir.Defn.Var(
           nir.Attrs.None,
           Extern("__scala_native_resources_amount"),
           nir.Type.Ptr,
-          nir.Val.Int(contentValues.length)
+          nir.Val.Int(embedded.length)
         )
       )
 

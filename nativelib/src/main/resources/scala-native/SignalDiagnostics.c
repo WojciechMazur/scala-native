@@ -11,7 +11,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#ifndef __OpenBSD__ // declares ucontext_t in signal.h
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 
 extern uint64_t scalanative_currentOSThreadId(void);
@@ -55,8 +57,8 @@ void scalanative_endWithSignal(int sig, const siginfo_t *info, void *context) {
     // The sender and the address share memory in siginfo_t
     if (isSentByProcess(info))
         length += snprintf(line + length, sizeof(line) - length,
-                           ", sender pid=%d, sender uid=%d", (int)info->si_pid,
-                           (int)info->si_uid);
+                           ", sender pid=%d, sender uid=%u", (int)info->si_pid,
+                           (unsigned)info->si_uid);
     else
         length += snprintf(line + length, sizeof(line) - length, ", si_addr=%p",
                            info->si_addr);

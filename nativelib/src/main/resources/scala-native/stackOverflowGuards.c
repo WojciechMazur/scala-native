@@ -322,6 +322,15 @@ static void setupStackOverflowGuards() {
     protectStackGuardPage();
 }
 
+void scalanative_endWithSignal(int sig, const siginfo_t *info) {
+    fprintf(stderr, "%s Unhandled signal %d, code=%d, si_addr=%p\n",
+            SN_ERROR_PREFIX, sig, info->si_code, info->si_addr);
+    StackTrace_PrintStackTrace();
+    // Not before the trace: other threads may still hit GC safepoint traps
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
 static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
     if (isSelfSentSignal(info))
         return;
@@ -424,13 +433,7 @@ static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
                 }
             }
         }
-        fprintf(stderr, "%s Unhandled signal %d, si_addr=%p\n", SN_ERROR_PREFIX,
-                sig, info->si_addr);
-        StackTrace_PrintStackTrace();
-        // _exit rather than exit: exit() is not async-signal-safe, and would
-        // run shutdown hooks on a spawned thread that can deadlock on a GC lock
-        // the faulting thread holds.
-        _exit(sig);
+        scalanative_endWithSignal(sig, info);
     }
 }
 

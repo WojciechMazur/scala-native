@@ -233,6 +233,15 @@ runTestSignalShutdown := {
         s"forged wakeup: stdout $lines, stderr: $stderr"
       )
       assert(exitCode == 129, s"forged wakeup: exit $exitCode")
+
+      // A fault is reported, and ends the process with its signal
+      val fault = new ProcessBuilder(cmd, "fault").redirectError(errFile)
+      val proc = fault.start()
+      try assert(proc.waitFor(10, TimeUnit.SECONDS), "fault: hung")
+      finally if (proc.isAlive()) proc.destroyForcibly().waitFor()
+      val report = new String(Files.readAllBytes(errFile.toPath()))
+      assert(proc.exitValue == 128 + 11, s"fault: exit ${proc.exitValue}")
+      assert(report.contains("Unhandled signal 11"), s"fault: $report")
     }
     // Other terminating signals kill the process without hooks, as on the JVM
     for (name <- Seq("USR1", "ALRM")) {

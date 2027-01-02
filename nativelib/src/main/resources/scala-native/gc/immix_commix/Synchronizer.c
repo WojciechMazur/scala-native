@@ -1,7 +1,6 @@
 #if defined(SCALANATIVE_MULTITHREADING_ENABLED) &&                             \
     (defined(SCALANATIVE_GC_IMMIX) || defined(SCALANATIVE_GC_COMMIX))
 
-#include "string_constants.h"
 #include "immix_commix/Synchronizer.h"
 #include "signalMask.h"
 #include "shared/ScalaNativeGC.h"
@@ -202,14 +201,9 @@ static void SafepointTrapHandler(int signal, siginfo_t *siginfo, void *uap) {
                 return previousSignalHandler->sa_handler(signal);
             }
         }
-        return;
     }
 
-    GC_LOG_ERROR("%s Unhandled signal %d triggered when accessing "
-                 "memory address %p, code=%d",
-                 SN_ERROR_PREFIX, signal, siginfo->si_addr, siginfo->si_code);
-    StackTrace_PrintStackTrace();
-    abort();
+    scalanative_endWithSignal(signal, siginfo);
 }
 #endif
 

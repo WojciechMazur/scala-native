@@ -11,6 +11,7 @@ object Test {
 
   def main(args: Array[String]): Unit = if (!LinktimeInfo.isWindows) {
     val mode = args.headOption.getOrElse("allocating")
+    if (mode == "fault") println(!(16.toPtr[Int]))
     val main = Thread.currentThread()
     val hook = new Thread(() => {
       if (mode == "normal-exit") {

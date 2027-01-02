@@ -220,5 +220,9 @@ static inline bool isSelfSentSignal(const siginfo_t *info) {
         return false;
     }
 }
+
+// Reports a signal nothing else handles. The process ends with it once the
+// calling signal handler returns.
+void scalanative_endWithSignal(int sig, const siginfo_t *info);
 #endif
 #endif

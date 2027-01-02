@@ -16,6 +16,7 @@
 #include "nativeThreadTLS.h"
 #include "signalMask.h"
 #include "StackTrace.h"
+#include "SignalDiagnostics.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -322,15 +323,6 @@ static void setupStackOverflowGuards() {
     protectStackGuardPage();
 }
 
-void scalanative_endWithSignal(int sig, const siginfo_t *info) {
-    fprintf(stderr, "%s Unhandled signal %d, code=%d, si_addr=%p\n",
-            SN_ERROR_PREFIX, sig, info->si_code, info->si_addr);
-    StackTrace_PrintStackTrace();
-    // Not before the trace: other threads may still hit GC safepoint traps
-    signal(sig, SIG_DFL);
-    raise(sig);
-}
-
 static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
     if (isSelfSentSignal(info))
         return;
@@ -433,7 +425,7 @@ static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
                 }
             }
         }
-        scalanative_endWithSignal(sig, info);
+        scalanative_endWithSignal(sig, info, context);
     }
 }
 

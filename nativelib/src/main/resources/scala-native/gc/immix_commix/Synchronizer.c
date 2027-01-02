@@ -1,6 +1,7 @@
 #if defined(SCALANATIVE_MULTITHREADING_ENABLED) &&                             \
     (defined(SCALANATIVE_GC_IMMIX) || defined(SCALANATIVE_GC_COMMIX))
 
+#include "string_constants.h"
 #include "immix_commix/Synchronizer.h"
 #include "signalMask.h"
 #include "shared/ScalaNativeGC.h"
@@ -17,6 +18,7 @@
 #include "shared/MemoryInfo.h"
 #include "shared/Time.h"
 #include "stackOverflowGuards.h"
+#include "SignalDiagnostics.h"
 #include <signal.h>
 #include <errno.h>
 
@@ -203,7 +205,11 @@ static void SafepointTrapHandler(int signal, siginfo_t *siginfo, void *uap) {
         }
     }
 
-    scalanative_endWithSignal(signal, siginfo);
+    fprintf(
+        stderr, "%s GC mutator=%p, trap=%p, stopping threads=%d\n",
+        SN_ERROR_PREFIX, (void *)self, (void *)scalanative_GC_yieldpoint_trap,
+        atomic_load_explicit(&Synchronizer_stopThreads, memory_order_relaxed));
+    scalanative_endWithSignal(signal, siginfo, uap);
 }
 #endif
 

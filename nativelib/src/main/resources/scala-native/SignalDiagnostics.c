@@ -55,13 +55,13 @@ void scalanative_endWithSignal(int sig, const siginfo_t *info, void *context) {
                           SN_ERROR_PREFIX, sig, info->si_code, (int)getpid(),
                           (unsigned long long)scalanative_currentOSThreadId());
     // The sender and the address share memory in siginfo_t
-    if (isSentByProcess(info))
+    if (!isSentByProcess(info))
+        length += snprintf(line + length, sizeof(line) - length, ", si_addr=%p",
+                           info->si_addr);
+    else if (info->si_pid != 0) // OpenBSD does not fill in the sender
         length += snprintf(line + length, sizeof(line) - length,
                            ", sender pid=%d, sender uid=%u", (int)info->si_pid,
                            (unsigned)info->si_uid);
-    else
-        length += snprintf(line + length, sizeof(line) - length, ", si_addr=%p",
-                           info->si_addr);
     uintptr_t pc, sp;
     if (faultRegisters(context, &pc, &sp))
         length += snprintf(line + length, sizeof(line) - length,

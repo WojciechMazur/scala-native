@@ -2352,6 +2352,8 @@ class FilesTest {
       val dir = dirFile.toPath()
       val path = dir.resolve("myfile")
 
+      val writeStart = System.currentTimeMillis()
+
       Files.write(
         path,
         "howdy".getBytes(),
@@ -2359,7 +2361,7 @@ class FilesTest {
         StandardOpenOption.SYNC
       )
 
-      val now = System.currentTimeMillis()
+      val writeEnd = System.currentTimeMillis()
 
       val before = Files.getLastModifiedTime(path).toMillis()
 
@@ -2367,13 +2369,13 @@ class FilesTest {
        * An instance of the classic ROC (Receiver Operating Characteristics)
        * decision choice. Pick a value which is small enough to detect
        * true failures but large enough to avoid failures due to
-       * vagaries in CI execution.
+       * vagaries in CI execution. The synchronous write itself can take
+       * seconds on a busy disk.
        */
-      assertEquals(
-        "unreasonable lastModifiedTime",
-        now.toDouble,
-        before.toDouble,
-        500.0 // an arbitrary, small value for slooow CI machines
+      val tolerance = 500L
+      assertTrue(
+        s"unreasonable lastModifiedTime $before, written from $writeStart to $writeEnd",
+        before >= writeStart - tolerance && before <= writeEnd + tolerance
       )
 
       // Sleep so that the modified time is definitely different

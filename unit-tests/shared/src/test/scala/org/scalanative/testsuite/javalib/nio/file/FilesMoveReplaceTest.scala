@@ -336,6 +336,8 @@ class FilesMoveReplaceTest {
             classOf[AccessDeniedException],
             Files.move(source, target, REPLACE_EXISTING)
           )
+          // Tells why the target was not restored
+          ex.getSuppressed().headOption.foreach(throw _)
           assertEquals(target.toString(), ex.getFile())
           assertEquals(-1L, Files.mismatch(cmd, target))
           assertEquals("new", read(source))

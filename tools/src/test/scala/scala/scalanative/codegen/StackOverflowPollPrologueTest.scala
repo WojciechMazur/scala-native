@@ -1,5 +1,7 @@
 package scala.scalanative.codegen
 
+import scala.annotation.tailrec
+
 import org.junit.Assert._
 import org.junit.Test
 
@@ -35,7 +37,18 @@ class StackOverflowPollPrologueTest extends CodeGenSpec {
       case (_, _, outfiles) =>
         // The x86_64 asm spans lines: up to the end of its constraints
         val Poll = "(?s)asm sideeffect unwind \"[^\"]*\", \"[^\"]*\"".r
-        Poll.findAllIn(emittedIr(outfiles)).toSeq
+        val lines = emittedIr(outfiles).linesIterator
+        @tailrec def complete(text: String): String =
+          Poll.findFirstIn(text) match {
+            case Some(poll) => poll
+            case None       => complete(text + "\n" + lines.next())
+          }
+        val found = List.newBuilder[String]
+        while (lines.hasNext) {
+          val line = lines.next()
+          if (line.contains("asm sideeffect unwind")) found += complete(line)
+        }
+        found.result()
     }
 
   private def check(

@@ -4,7 +4,6 @@ import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.channels.Pipe
 
-import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
 
 import scala.scalanative.junit.utils.AssumesHelper
@@ -24,11 +23,11 @@ object PipeParkingTest {
   }
 }
 
-class PipeParkingTest {
+class PipeParkingTest extends ReadersParkFixture {
   import PipeParkingTest._
 
   @Test def virtualPipeReadersDoNotPinCarriers(): Unit =
-    SocketChannelParkingTest.checkReadersPark[Pipes, Closeable](
+    checkReadersPark[Pipes, Closeable](
       listen = _ => new Pipes,
       connect = s => { s.last = Pipe.open(); s.last.sink() },
       accept = _.last.source(),

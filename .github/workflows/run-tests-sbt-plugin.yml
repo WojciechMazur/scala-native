@@ -92,8 +92,8 @@ jobs:
         run: sbt "run-scripted ${{ matrix.scala }} platform-specific/*"
       - name: Test scripted
         if: runner.os == 'macOS'
-        # Debug mode on slower runners
-        timeout-minutes: 75
+        # Debug mode on slower runners, takes from 50 to over 75 minutes
+        timeout-minutes: 100
         run: sbt "run-scripted ${{ matrix.scala }} platform-specific/*"
       - name: Test scripted
         if: runner.os == 'Windows'

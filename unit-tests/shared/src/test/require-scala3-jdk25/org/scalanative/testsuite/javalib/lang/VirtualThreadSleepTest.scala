@@ -113,7 +113,9 @@ class VirtualThreadSleepTest {
 
   @Test def sleepDoesNotPinCarrier(): Unit = {
     val processors = Runtime.getRuntime.availableProcessors()
-    val threadCount = processors * 4
+    // Enough for pinned carriers to take much longer than a slow machine
+    val sleepsPerProcessor = 64
+    val threadCount = processors * sleepsPerProcessor
     val allStarted = new CountDownLatch(threadCount)
     val allDone = new CountDownLatch(threadCount)
 
@@ -128,10 +130,10 @@ class VirtualThreadSleepTest {
     assertTrue(allStarted.await(Timeout, TimeUnit.MILLISECONDS))
     assertTrue(allDone.await(Timeout, TimeUnit.MILLISECONDS))
     val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
-    val sequential = 200L * threadCount
+    val pinned = 200L * sleepsPerProcessor
     assertTrue(
-      s"${threadCount} sleeping VTs should run concurrently (took ${elapsed}ms, sequential would be ${sequential}ms)",
-      elapsed < sequential / 2
+      s"${threadCount} sleeping VTs should run concurrently (took ${elapsed}ms, with pinned carriers it would be ${pinned}ms)",
+      elapsed < pinned / 2
     )
   }
 

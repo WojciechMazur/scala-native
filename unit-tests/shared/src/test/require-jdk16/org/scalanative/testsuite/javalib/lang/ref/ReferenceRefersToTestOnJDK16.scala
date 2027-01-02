@@ -52,5 +52,7 @@ class ReferenceRefersToTestOnJDK16 {
     val ref = new WeakReference[AnyRef](referent, queue)
     assertTrue(ref.enqueue())
     assertTrue("enqueue clears the referent", ref.refersTo(null))
+    // A collection before enqueue would clear and enqueue the reference itself
+    Reference.reachabilityFence(referent)
   }
 }

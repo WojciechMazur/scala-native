@@ -1725,7 +1725,8 @@ object Files {
       requireReplaceable(backup, reported = target)
       body
     } catch {
-      case ex: Throwable => undoAndThrow(ex)(renamePath(backup, target))
+      case ex: Throwable =>
+        undoAndThrow(ex)(retryWhileOpen(renamePath(backup, target)))
     }
     // Fails for a running program or an entry added at the last moment
     try delete(backup)
@@ -1742,11 +1743,44 @@ object Files {
           // rename(2) would replace it
           if (exists(source, Array(LinkOption.NOFOLLOW_LINKS)))
             throw new FileAlreadyExistsException(source.toString)
-          moveImpl(target, source, replaceExisting = false, atomicMove = false)
-          renamePath(backup, target)
+          retryWhileOpen {
+            moveImpl(
+              target,
+              source,
+              replaceExisting = false,
+              atomicMove = false
+            )
+          }
+          retryWhileOpen(renamePath(backup, target))
         }
     }
   }
+
+  /* On Windows a new file can't be renamed while another process, such as a
+   * virus scanner, has it open. Such processes close it soon.
+   */
+  private def retryWhileOpen(rename: => Unit): Unit =
+    if (!isWindows) rename
+    else {
+      var interrupted = false
+      var retries = 50
+      def failed(): Boolean =
+        try {
+          rename
+          false
+        } catch {
+          case ex @ (_: FileAlreadyExistsException | _: NoSuchFileException) =>
+            throw ex
+          case _: FileSystemException if retries > 0 => true
+        }
+      try
+        while (failed()) {
+          retries -= 1
+          try Thread.sleep(20)
+          catch { case _: InterruptedException => interrupted = true }
+        }
+      finally if (interrupted) Thread.currentThread().interrupt()
+    }
 
   // Refuses a directory which could not be deleted
   private def requireReplaceable(path: Path, reported: Path): Unit = {

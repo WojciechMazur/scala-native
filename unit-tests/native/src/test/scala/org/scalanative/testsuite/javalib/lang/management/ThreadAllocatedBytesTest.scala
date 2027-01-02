@@ -54,12 +54,14 @@ object ThreadAllocatedBytesTest {
     current() - before
   }
 
-  // Exact, except that a collection triggered meanwhile may allocate a little
-  // on this thread, e.g. to process weak references
+  // A collection triggered meanwhile may allocate a little on this thread, e.g.
+  // to process weak references
+  private final val Tolerance = 1024
+
   def assertAllocated(clue: String, expected: Long, actual: Long): Unit =
     assertTrue(
       s"$clue: expected $expected, was $actual",
-      actual >= expected && actual <= expected + 1024
+      actual >= expected && actual <= expected + Tolerance
     )
 
   /* Until the reference handler thread starts, a collection handles cleared
@@ -166,14 +168,22 @@ class ThreadAllocatedBytesTest {
 
   @Test def countsAcrossCollections(): Unit = {
     val expected = 3 * 50000 * longPairSize
-    val allocated = measure {
+    def allocated() = measure {
       allocLongPairs(50000)
       System.gc()
       allocLongPairs(50000)
       System.gc()
       allocLongPairs(50000)
     }
-    assertAllocated("across collections", expected, allocated)
+    // Boehm GC notifies the reference handler from this thread about every
+    // cleared reference, so references of other tests can add to the result
+    var result = allocated()
+    var retries = 9
+    while (result > expected + Tolerance && retries > 0) {
+      retries -= 1
+      result = allocated()
+    }
+    assertAllocated("across collections", expected, result)
   }
 
   @Test def beanOfCurrentThread(): Unit = {

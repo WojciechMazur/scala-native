@@ -60,4 +60,29 @@ class ThreadSleepInterruptTest {
       }
     }
   }
+
+  // The interrupt used to write to the pipe while the sleep was closing it. That
+  // raised SIGPIPE, or wrote to a file which got the same descriptor.
+  @Test def interruptsWhileSleepEnds(): Unit = {
+    AssumesHelper.assumeMultithreadingIsEnabled()
+
+    @volatile var done = false
+    var interrupts = 0
+    val sleeper = new Thread(() =>
+      while (!done) {
+        try Thread.sleep(1)
+        catch { case _: InterruptedException => interrupts += 1 }
+      }
+    )
+    sleeper.start()
+    val interrupters = Seq.fill(3) {
+      new Thread(() => while (!done) sleeper.interrupt())
+    }
+    interrupters.foreach(_.start())
+    try Thread.sleep(1000)
+    finally done = true
+    interrupters.foreach(_.join())
+    sleeper.join()
+    assertTrue("sleep was not interrupted", interrupts > 0)
+  }
 }

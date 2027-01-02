@@ -52,7 +52,9 @@ private[java] class PosixThread(
     ConditionsOffset + pthread_cond_t_size.toInt
   )
 
-  @volatile private[impl] var sleepInterruptEvent: CInt = UnsetEvent
+  // Write end of the pipe of the current sleep. Taken by the thread which writes
+  // to it, the sleeping thread does not close the pipe before that write.
+  @volatile private var sleepInterruptEvent: CInt = UnsetEvent
   @volatile private var counter: Int = 0
   // index of currently used condition
   @volatile private var conditionIdx = ConditionUnset
@@ -161,11 +163,11 @@ private[java] class PosixThread(
     // for LockSupport.park
     this.unpark()
     // for Thread.sleep
-    if (sleepInterruptEvent != UnsetEvent) {
-      val eventSize = 8.toUInt
-      val buf = stackalloc[Byte](eventSize)
+    val event = sleepInterruptEvent.atomic.exchange(UnsetEvent)
+    if (event != UnsetEvent) {
+      val buf = stackalloc[Byte]()
       !buf = 1
-      write(sleepInterruptEvent, buf, eventSize)
+      write(event, buf, 1.toUInt)
     }
   }
 
@@ -340,7 +342,12 @@ private[java] class PosixThread(
         }
       }
     finally {
-      this.sleepInterruptEvent = UnsetEvent
+      if (sleepInterruptEvent.atomic.exchange(UnsetEvent) == UnsetEvent) {
+        // An interrupting thread took the event, wait until it wrote to the pipe.
+        // After close it would raise SIGPIPE or write to a reused descriptor.
+        val buf = stackalloc[Byte]()
+        while (read(!pipefd.at(0), buf, 1.toUInt) == -1 && errno == EINTR) {}
+      }
       close(!pipefd.at(0))
       close(!pipefd.at(1))
     }

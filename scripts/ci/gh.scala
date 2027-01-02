@@ -8,8 +8,16 @@ def gh(command: String, flags: (String, String)*): String =
     command.split(' ').toSeq ++ flags.flatMap((f, v) => Seq(s"--$f", v))
   os.proc("gh" +: args).call(stderr = os.Pipe).out.text()
 
-def ghJson(command: String): ujson.Value =
-  val out = gh(command)
+/** Retries server errors, only for commands that change nothing */
+def ghJson(command: String, attempts: Int = 5): ujson.Value =
+  val out =
+    try gh(command)
+    catch
+      case e: os.SubprocessException
+          if attempts > 1 && e.getMessage.contains("HTTP 5") =>
+        println(s"gh $command failed with a server error, retrying")
+        Thread.sleep(10000)
+        return ghJson(command, attempts - 1)
   if out.trim.isEmpty then ujson.Null else ujson.read(out)
 
 /** All elements of a paginated GitHub API endpoint */

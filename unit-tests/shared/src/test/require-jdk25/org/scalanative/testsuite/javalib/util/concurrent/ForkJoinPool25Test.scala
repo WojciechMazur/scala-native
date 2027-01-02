@@ -121,9 +121,11 @@ class ForkJoinPool25Test extends JSR166Test {
 
   /** A shut down pool runs pending delayed tasks before terminating */
   @Test def testShutdownRunsDelayedTasks(): Unit = withPool { p =>
-    val f = p.schedule(() => "done", 20, MILLISECONDS)
+    val checked = new CountDownLatch(1)
+    val f = p.schedule(() => { checked.await(); "done" }, 20, MILLISECONDS)
     p.shutdown()
     assertFalse(p.isTerminated())
+    checked.countDown()
     assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
     assertEquals("done", f.get())
   }
